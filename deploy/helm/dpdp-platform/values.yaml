@@ -13,13 +13,47 @@ worker:
   intervalSeconds: 30
 
 # Secrets are created out of band (Vault Agent / External Secrets / sealed-secrets).
-existingSecret: dpdp-secrets   # keys: DPDP_DATABASE_URL, DPDP_OWNER_DSN, DPDP_APP_PASSWORD, DPDP_MASTER_KEY, DPDP_SIGNING_SEED
+existingSecret: dpdp-secrets
+# Secret keys: DPDP_DATABASE_URL, DPDP_OWNER_DSN, DPDP_APP_PASSWORD, and depending on the KMS provider:
+#   env:    DPDP_MASTER_KEY, DPDP_SIGNING_SEED
+#   vault:  VAULT_TOKEN (or mount a Vault Agent token and set VAULT_TOKEN_FILE in config)
+#   pkcs11: PKCS11_PIN
+# Optional: DPDP_SMTP_PASSWORD, DPDP_SMS_AUTH_HEADER, DPDP_DIGILOCKER_CLIENT_SECRET,
+#           AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (WORM bucket)
 
 config:
   DPDP_ENV: production
   DPDP_PUBLIC_BASE_URL: https://privacy.example.in
   DPDP_ALLOWED_EGRESS_HOSTS: "cm.example.in,hooks.mailer.example.in"
   DPDP_DSAR_SLA_DAYS: "30"
+  DPDP_OUTBOX_DIR: /tmp/dpdp-outbox
+  # --- keys: env | vault | pkcs11
+  DPDP_KMS_PROVIDER: vault
+  VAULT_ADDR: https://vault.internal.example.in:8200
+  DPDP_VAULT_TRANSIT_MOUNT: transit
+  DPDP_VAULT_KEK_KEY: dpdp-kek
+  DPDP_VAULT_SIGNING_KEY: dpdp-signing
+  # --- staff SSO (API) and console sign-in (public PKCE client)
+  DPDP_OIDC_ISSUER: https://sso.example.in/realms/staff
+  DPDP_OIDC_AUDIENCE: dpdp-api
+  DPDP_OIDC_REQUIRE_MFA: "true"
+  DPDP_UI_OIDC_ISSUER: https://sso.example.in/realms/staff
+  DPDP_UI_OIDC_CLIENT_ID: dpdp-console
+  DPDP_UI_ALLOW_API_KEY_LOGIN: "false"
+  # --- notifications (leave unset to write to DPDP_OUTBOX_DIR instead of sending)
+  # DPDP_SMTP_HOST: smtp.internal.example.in
+  # DPDP_SMTP_FROM: privacy@example.in
+  # DPDP_SMS_URL: https://sms-gateway.example.in/send
+  # DPDP_SMS_SENDER_ID: PRIVCY
+  # DPDP_SMS_DLT_TEMPLATES: '{"otp": "1107..."}'
+  # --- WORM export of signed audit checkpoints (S3 Object Lock / MinIO)
+  # DPDP_WORM_BUCKET: dpdp-audit-worm
+  # DPDP_WORM_ENDPOINT: https://minio.internal.example.in
+  # DPDP_WORM_MODE: COMPLIANCE
+  # DPDP_WORM_RETAIN_DAYS: "400"
+  # --- guardian verification via DigiLocker (or a virtual age token issuer)
+  # DPDP_DIGILOCKER_CLIENT_ID: ...
+  # DPDP_DIGILOCKER_REDIRECT_URI: https://privacy.example.in/v1/portal/verifiers/digilocker/callback
 
 ingress:
   enabled: true

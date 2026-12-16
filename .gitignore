@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 .env
 *.egg-info/
+web/node_modules/
+web/tsconfig.tsbuildinfo

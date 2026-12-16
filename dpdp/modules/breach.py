@@ -366,7 +366,7 @@ def evidence_pack(incident_id: uuid.UUID, caller: Caller = Depends(require("brea
                                                   (incident_id,)).fetchall()
     payload = json.loads(crypto.canonical_json(view))
     return {"evidence": payload, "sha256": crypto.sha256(crypto.canonical_json(payload)).hex(),
-            "signature": crypto.sign(crypto.canonical_json(payload)).hex(), "key_id": settings().signing_key_id}
+            "signature": crypto.sign(crypto.canonical_json(payload)).hex(), "key_id": crypto.key_id()}
 
 
 def fire_reminder(cur: Cursor, tid, incident_id, hours_left: int) -> None:

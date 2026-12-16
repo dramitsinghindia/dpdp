@@ -209,7 +209,7 @@ def audit_export(fmt: Literal["json", "pdf"] = "json", caller: Caller = Depends(
     bundle["ropa"] = registry.ropa(caller)
     payload = json.loads(crypto.canonical_json(bundle))
     signed = {"bundle": payload, "sha256": crypto.sha256(crypto.canonical_json(payload)).hex(),
-              "signature": crypto.sign(crypto.canonical_json(payload)).hex(), "key_id": settings().signing_key_id,
+              "signature": crypto.sign(crypto.canonical_json(payload)).hex(), "key_id": crypto.key_id(),
               "public_key_pem": crypto.public_key_pem()}
     if fmt == "json":
         return signed

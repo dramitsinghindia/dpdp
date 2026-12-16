@@ -19,8 +19,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -51,25 +50,99 @@ def chain_hash(prev_hash: bytes | None, record: dict) -> bytes:
     return sha256((prev_hash or b"\x00" * 32) + canonical_json(record))
 
 
-def _kek() -> bytes:
-    return settings().master_key
+_DEK_CACHE: dict[tuple[str, int], tuple[float, bytes]] = {}
+_DEK_TTL = 600.0
+
+
+def _legacy_dek(tenant_id) -> bytes:
+    """v1 ciphertexts used an HKDF-derived key; kept only to read old data."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"dpdp-dek-v1",
+                info=str(tenant_id).encode()).derive(settings().master_key)
+
+
+def _keys_conn():
+    from dpdp.core import db
+    return db.pool().connection()
+
+
+def _load_dek(tenant_id, version: int | None) -> tuple[int, bytes]:
+    """Return (version, plaintext DEK). version=None means the active key, created on first use."""
+    from dpdp.core import kms
+    import time
+    if version is not None:
+        hit = _DEK_CACHE.get((str(tenant_id), version))
+        if hit and hit[0] > time.monotonic():
+            return version, hit[1]
+    with _keys_conn() as conn:
+        q = "SELECT version, wrapped_dek, kek_ref FROM core.tenant_keys WHERE tenant_id=%s AND "
+        row = conn.execute(q + ("version=%s" if version is not None else "active ORDER BY version DESC LIMIT 1"),
+                           (tenant_id, version) if version is not None else (tenant_id,)).fetchone()
+        if row is None:
+            if version is not None:
+                raise ValueError("unknown key version")
+            dek = os.urandom(32)
+            wrapped, ref = kms.provider().wrap(dek, str(tenant_id).encode())
+            row = conn.execute("""INSERT INTO core.tenant_keys (tenant_id, version, wrapped_dek, kek_ref)
+                                  VALUES (%s, 1, %s, %s) ON CONFLICT DO NOTHING RETURNING version, wrapped_dek, kek_ref""",
+                               (tenant_id, wrapped, ref)).fetchone()
+            conn.commit()
+            if row is None:  # another worker created it first
+                return _load_dek(tenant_id, None)
+    v, wrapped, ref = (row["version"], row["wrapped_dek"], row["kek_ref"]) if isinstance(row, dict) else row
+    dek = kms.provider().unwrap(bytes(wrapped), ref, str(tenant_id).encode())
+    _DEK_CACHE[(str(tenant_id), v)] = (time.monotonic() + _DEK_TTL, dek)
+    return v, dek
 
 
 def tenant_dek(tenant_id: uuid.UUID | str) -> bytes:
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=b"dpdp-dek-v1",
-                info=str(tenant_id).encode()).derive(_kek())
+    return _load_dek(tenant_id, None)[1]
+
+
+def rotate_dek(tenant_id) -> int:
+    """New DEK version for new writes; old versions stay readable."""
+    from dpdp.core import kms
+    dek = os.urandom(32)
+    wrapped, ref = kms.provider().wrap(dek, str(tenant_id).encode())
+    with _keys_conn() as conn:
+        conn.execute("UPDATE core.tenant_keys SET active=false WHERE tenant_id=%s", (tenant_id,))
+        row = conn.execute("""INSERT INTO core.tenant_keys (tenant_id, version, wrapped_dek, kek_ref)
+                              SELECT %s, coalesce(max(version),0)+1, %s, %s FROM core.tenant_keys WHERE tenant_id=%s
+                              RETURNING version""", (tenant_id, wrapped, ref, tenant_id)).fetchone()
+        conn.commit()
+    return row["version"] if isinstance(row, dict) else row[0]
+
+
+def rewrap_all(tenant_id) -> int:
+    """After a KEK rotation in Vault/HSM, re-wrap every DEK under the newest KEK version."""
+    from dpdp.core import kms
+    n = 0
+    with _keys_conn() as conn:
+        for r in conn.execute("SELECT version, wrapped_dek, kek_ref FROM core.tenant_keys WHERE tenant_id=%s",
+                              (tenant_id,)).fetchall():
+            v, w, ref = (r["version"], r["wrapped_dek"], r["kek_ref"]) if isinstance(r, dict) else r
+            dek = kms.provider().unwrap(bytes(w), ref, str(tenant_id).encode())
+            nw, nref = kms.provider().wrap(dek, str(tenant_id).encode())
+            conn.execute("UPDATE core.tenant_keys SET wrapped_dek=%s, kek_ref=%s WHERE tenant_id=%s AND version=%s",
+                         (nw, nref, tenant_id, v))
+            n += 1
+        conn.commit()
+    return n
 
 
 def encrypt(tenant_id: uuid.UUID | str, plaintext: bytes) -> bytes:
+    version, dek = _load_dek(tenant_id, None)
     nonce = os.urandom(12)
-    return b"\x01" + nonce + AESGCM(tenant_dek(tenant_id)).encrypt(nonce, plaintext, str(tenant_id).encode())
+    return b"\x02" + version.to_bytes(2, "big") + nonce + AESGCM(dek).encrypt(nonce, plaintext, str(tenant_id).encode())
 
 
 def decrypt(tenant_id: uuid.UUID | str, blob: bytes) -> bytes:
     blob = bytes(blob)
-    if blob[:1] != b"\x01":
+    if blob[:1] == b"\x01":
+        return AESGCM(_legacy_dek(tenant_id)).decrypt(blob[1:13], blob[13:], str(tenant_id).encode())
+    if blob[:1] != b"\x02":
         raise ValueError("unknown ciphertext version")
-    return AESGCM(tenant_dek(tenant_id)).decrypt(blob[1:13], blob[13:], str(tenant_id).encode())
+    _, dek = _load_dek(tenant_id, int.from_bytes(blob[1:3], "big"))
+    return AESGCM(dek).decrypt(blob[3:15], blob[15:], str(tenant_id).encode())
 
 
 def encrypt_json(tenant_id, obj: Any) -> bytes:
@@ -93,17 +166,24 @@ def hash_api_key(key: str) -> bytes:
 
 
 # ----------------------------------------------------------------- signing
-def _signing_key() -> Ed25519PrivateKey:
-    return Ed25519PrivateKey.from_private_bytes(settings().signing_seed)
-
-
 def sign(data: bytes) -> bytes:
-    return _signing_key().sign(data)
+    from dpdp.core import kms
+    return kms.provider().sign(data)
+
+
+def verify_signature(data: bytes, signature: bytes) -> bool:
+    from dpdp.core import kms
+    return kms.provider().verify(data, signature)
 
 
 def public_key_pem() -> str:
-    return _signing_key().public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    from dpdp.core import kms
+    return kms.provider().public_key_pem()
+
+
+def key_id() -> str:
+    from dpdp.core import kms
+    return kms.provider().key_id()
 
 
 def b64url(data: bytes) -> str:
@@ -112,7 +192,7 @@ def b64url(data: bytes) -> str:
 
 def sign_compact(payload: dict) -> str:
     """Compact JWS (EdDSA) over the canonical payload, used for consent receipts."""
-    header = {"alg": "EdDSA", "kid": settings().signing_key_id, "typ": "dpdp-receipt+jws"}
+    header = {"alg": "EdDSA", "kid": key_id(), "typ": "dpdp-receipt+jws"}
     signing_input = f"{b64url(canonical_json(header))}.{b64url(canonical_json(payload))}".encode()
     return f"{signing_input.decode()}.{b64url(sign(signing_input))}"
 
@@ -120,7 +200,8 @@ def sign_compact(payload: dict) -> str:
 def verify_compact(token: str) -> dict:
     h, p, s = token.split(".")
     pad = lambda x: x + "=" * (-len(x) % 4)  # noqa: E731
-    _signing_key().public_key().verify(base64.urlsafe_b64decode(pad(s)), f"{h}.{p}".encode())
+    if not verify_signature(f"{h}.{p}".encode(), base64.urlsafe_b64decode(pad(s))):
+        raise ValueError("bad signature")
     return json.loads(base64.urlsafe_b64decode(pad(p)))
 
 

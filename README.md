@@ -2,7 +2,7 @@
 
 A self-hosted platform that gives a Data Fiduciary the controls and evidence the **Digital Personal Data Protection Act, 2023** and **DPDP Rules, 2025** require: consent and notices, rights and grievances, retention and erasure, breach intimation, processor governance, and audit readiness.
 
-This is the Phase 1 MVP from the reference architecture. It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gapped.
+It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gapped. It ships a web console for the DPO team, a self-service portal for Data Principals, and a vendor attestation portal, all served by the API at `/ui/`.
 
 ## What is in it
 
@@ -16,7 +16,11 @@ This is the Phase 1 MVP from the reference architecture. It runs on PostgreSQL 1
 | Processors, inventory and RoPA | `dpdp/modules/registry.py`, `discovery.py` | Processor registry, DPA clause checks, attestation campaigns, risk scores, systems and data assets, lineage graph, generated RoPA, and PII classifiers for Aadhaar (Verhoeff), PAN, GSTIN, mobile, UPI, IFSC, cards and more |
 | SDF and audit readiness (Section 10, Rule 13) | `dpdp/modules/governance.py` | DPIA templates and approval gates, an algorithm register, the DPO dashboard, audit log search and chain verification, and a signed annual audit export (JSON or PDF) |
 | Security baseline (Rule 6) | `dpdp/core/*`, `migrations/` | Row-level security on every tenant table, append-only triggers and revoked privileges on the ledger and audit log, a per-tenant hash-chained audit log with Ed25519-signed Merkle checkpoints, AES-256-GCM field encryption with per-tenant keys, HMAC-signed webhooks, and scoped API keys |
-| Worker | `dpdp/worker.py` | Durable timers, inactivity sweeps, overdue receipts, webhook delivery with retries, audit checkpoints and age of majority |
+| Web UI | `web/` (React, built into `dpdp/static/ui`) | `/ui/console`: DPO console (dashboard, rights and grievances, breaches, consent and notices, retention and erasure, data map with lineage and RoPA CSV, processors, audit export). `/ui/portal/<tenant>`: principal portal (OTP sign-in, consents, withdraw, requests, guardian verification). `/ui/vendor/<token>`: processor attestation form |
+| Principal and vendor portals | `dpdp/modules/portal.py`, `verifiers.py` | Email or SMS OTP sign-in that never reveals whether an account exists (5 per hour, 5 attempts), short-lived signed sessions, guardian verification through DigiLocker, a virtual age token issuer, or a mock in non-production, and single-use attestation links |
+| Keys | `dpdp/core/kms.py`, `crypto.py` | Per-tenant data keys wrapped by a key-encryption key in Vault transit, a PKCS#11 HSM, or an environment key. Audit checkpoints are signed by the same provider. `POST /v1/admin/keys/rotate` and `/keys/rewrap` rotate keys without downtime |
+| Notifications | `dpdp/core/channels.py` | SMTP email and an HTTP SMS gateway with DLT template ids, retries and dead-lettering. With nothing configured, messages are written to `DPDP_OUTBOX_DIR` so you can test the flows |
+| Worker | `dpdp/worker.py` | Durable timers, inactivity sweeps, overdue receipts, webhook delivery with retries, notification sending, audit checkpoints with WORM export to S3 Object Lock or MinIO, and age of majority |
 | Web SDK | `sdk/web/dpdp-consent.js` | A `<dpdp-consent>` element that renders a notice with one unchecked box per optional purpose and passes the decisions to your backend |
 
 ## Run it
@@ -28,14 +32,39 @@ cp .env.example .env            # set real passwords, DPDP_MASTER_KEY and DPDP_S
 docker compose up -d --build    # postgres, migrate, api, worker
 docker compose run --rm -e DPDP_OWNER_DSN=postgresql://postgres:$POSTGRES_PASSWORD@postgres/dpdp migrate \
   python scripts/bootstrap.py --slug acme --name "Acme Retail Pvt Ltd" --dpo-email dpo@acme.example
-# -> prints the first admin API key; open http://localhost:8000/docs
+# -> prints the first admin API key
 ```
+
+Open http://localhost:8000/ui/console and sign in with that key, or with SSO once `DPDP_UI_OIDC_*` is set. The principal portal for the tenant is at http://localhost:8000/ui/portal/acme, and the API reference is at http://localhost:8000/docs.
+
+The image builds the UI in a Node stage. Behind a TLS-inspecting proxy, pass its CA as a build secret: `docker build --secret id=ca,src=/path/to/ca.crt .`
 
 If Docker Hub is unreachable, build with a mirror: `docker build --build-arg BASE_IMAGE=<registry>/python:3.12-slim .`
 
 ### Kubernetes
 
 `deploy/helm/dpdp-platform` deploys the API and worker, runs a pre-install migration job, and sets up a TLS 1.3-only ingress. It also adds a default-deny NetworkPolicy that allows egress only to Postgres, DNS and the webhook CIDRs you list. Secrets come from `existingSecret`. Fill that secret from Vault, External Secrets or sealed-secrets.
+
+### Configuration
+
+| Area | Variables |
+| --- | --- |
+| Database | `DPDP_DATABASE_URL` (app role), `DPDP_OWNER_DSN` and `DPDP_APP_PASSWORD` (migrations) |
+| Keys | `DPDP_KMS_PROVIDER` = `env` (`DPDP_MASTER_KEY`, `DPDP_SIGNING_SEED`), `vault` (`VAULT_ADDR`, `VAULT_TOKEN` or `VAULT_TOKEN_FILE`, `VAULT_CACERT`, `DPDP_VAULT_TRANSIT_MOUNT`, `DPDP_VAULT_KEK_KEY`, `DPDP_VAULT_SIGNING_KEY`) or `pkcs11` (`PKCS11_LIB`, `PKCS11_TOKEN`, `PKCS11_PIN`, `PKCS11_KEK_LABEL`, `PKCS11_SIGNING_LABEL`) |
+| Staff SSO | `DPDP_OIDC_ISSUER`, `DPDP_OIDC_AUDIENCE`, `DPDP_OIDC_JWKS_URL`, `DPDP_OIDC_REQUIRE_MFA`, `DPDP_OIDC_MFA_ACR`, `DPDP_OIDC_TENANT_CLAIM`, `DPDP_ROLE_SCOPES` (JSON role to scopes) |
+| Console sign-in | `DPDP_UI_OIDC_ISSUER`, `DPDP_UI_OIDC_CLIENT_ID`, `DPDP_UI_OIDC_SCOPE`, `DPDP_UI_ALLOW_API_KEY_LOGIN` |
+| Email and SMS | `DPDP_SMTP_HOST`, `DPDP_SMTP_PORT`, `DPDP_SMTP_USER`, `DPDP_SMTP_PASSWORD`, `DPDP_SMTP_FROM`, `DPDP_SMTP_STARTTLS`; `DPDP_SMS_URL`, `DPDP_SMS_AUTH_HEADER`, `DPDP_SMS_SENDER_ID`, `DPDP_SMS_BODY_TEMPLATE`, `DPDP_SMS_DLT_TEMPLATES`; `DPDP_OUTBOX_DIR` |
+| WORM audit export | `DPDP_WORM_BUCKET`, `DPDP_WORM_ENDPOINT`, `DPDP_WORM_MODE` (`COMPLIANCE` or `GOVERNANCE`), `DPDP_WORM_RETAIN_DAYS`, plus the usual AWS credentials |
+| Guardian verification | `DPDP_DIGILOCKER_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URI`, `_AUTHORIZE_URL`, `_TOKEN_URL`, `_USERINFO_URL`, `_DOB_FIELD`; `DPDP_AGE_TOKEN_ISSUER`, `DPDP_AGE_TOKEN_PUBLIC_KEY_PEM` |
+| Other | `DPDP_ENV`, `DPDP_PUBLIC_BASE_URL`, `DPDP_ALLOWED_EGRESS_HOSTS`, `DPDP_DSAR_SLA_DAYS`, `DPDP_VERIFY_CACHE_TTL` |
+
+### Discovery scans
+
+`python scripts/scan.py --help` runs the classifiers against PostgreSQL, MongoDB (`pip install ".[mongo]"`), S3 or MinIO (`".[s3]"`), CSV exports from HR or CRM tools, and JSON REST APIs, and posts the findings to `/v1/inventory/scan-findings` for review.
+
+### Load test
+
+`python scripts/loadtest.py --base http://localhost:8000 --key <key> --seed --duration 60` seeds consents and hammers `GET /v1/consent/verify`, then prints throughput and p50/p95/p99 latency. It exits non-zero above `--p99-budget-ms`. In a small 2-worker dev container it sustained about 350 requests a second at p99 of about 150 ms. Measure on your own hardware before setting targets.
 
 ### Local development
 
@@ -46,6 +75,7 @@ python scripts/migrate.py && python scripts/bootstrap.py --slug acme --name "Acm
 DPDP_DATABASE_URL=postgresql://dpdp_app@localhost/dpdp uvicorn dpdp.main:app --reload
 DPDP_DATABASE_URL=postgresql://dpdp_app@localhost/dpdp python -m dpdp.worker
 DPDP_TEST_OWNER_DSN=postgresql://postgres@localhost/postgres pytest -q
+cd web && npm install && npm run dev   # UI on :5173, proxying /v1 to :8000; npm run build writes dpdp/static/ui
 ```
 
 The tests create a scratch database. They exercise RLS, triggers and grants against real PostgreSQL, not mocks.
@@ -67,18 +97,14 @@ The tests create a scratch database. They exercise RLS, triggers and grants agai
 - **Modular monolith first.** Each module owns a Postgres schema and talks to the others through its functions and the outbox, the same boundaries as the target microservices. You can split it out later without changing any API.
 - **Postgres-backed timers and outbox** instead of Temporal and Redpanda, so a small deployment needs only Postgres. The contracts (`core.timers`, `core.outbox`, CloudEvents envelopes) map directly onto those tools when you scale.
 - **No server-side consent cache.** `verify` is a primary-key lookup. The response carries `decision_ttl_seconds` so SDKs can cache briefly. A Redis cache can be added later without changing the contract.
-- **API keys inside, OIDC at the edge.** In production, put Envoy with OPA or your SSO gateway in front for workforce users with MFA. Services authenticate with scoped API keys or mTLS.
-- **Keys.** `DPDP_MASTER_KEY` (KEK) and `DPDP_SIGNING_SEED` are environment secrets here. In production, swap `dpdp/core/crypto.py::_kek` and the signing functions for Vault transit or a PKCS#11 HSM.
+- **Two kinds of callers.** Staff sign in through your OIDC provider, and the API rejects tokens without MFA. Roles in the token map to scopes. Services and processors use scoped API keys or mTLS. Data Principals get a 30-minute signed session after OTP.
+- **Envelope encryption.** Each tenant has its own data key, stored wrapped. Only the wrapping and signing calls go to Vault or the HSM, so the hot path makes no network calls to the key service.
 
-## Not built yet (Phase 2 and 3)
+## What still needs people
 
-- A DPO web console and a Data Principal self-service portal. The APIs exist, and the OpenAPI spec is at `/docs`.
-- OTP or SSO authentication for principals directly. Today your app authenticates the principal and calls the rights APIs for them.
-- Discovery connectors beyond PostgreSQL (`discovery.scan_postgres`). Connectors for MongoDB, S3 and SaaS tools still need to be written.
-- WORM export of audit checkpoints to MinIO Object Lock, and OpenSearch indexing.
-- Real channel adapters (SMTP, SMS gateway) that drain `notify.messages`.
-- Professionally reviewed translations of the 22 locales. The templates ship with English and Hindi examples.
-- A DigiLocker or virtual-token verifier plugin. The verification API records the outcome and an evidence reference.
+- **Translations.** Notice and message templates ship in English and Hindi. The other 21 languages need professional translators. Publishing a notice checks that all 23 are present, or records a DPO waiver.
+- **Penetration test and legal review.** Run an independent pen test and have counsel review the notice text, the Third Schedule periods and the Board filing formats before go-live.
+- **DigiLocker onboarding.** Register as a DigiLocker partner to get client credentials. The mock verifier is refused when `DPDP_ENV=production`.
 
 ## Legal note
 

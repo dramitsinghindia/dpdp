@@ -100,3 +100,23 @@ def dpo_contact(tenant_slug: str):
     with db.tx(tid, "public") as cur:
         t = cur.execute("SELECT legal_name, dpo_contact FROM core.tenants WHERE tenant_id=%s", (tid,)).fetchone()
     return {"data_fiduciary": t["legal_name"], "contact": t["dpo_contact"]}
+
+
+@router.post("/v1/admin/keys/rotate")
+def rotate_key(caller: Caller = Depends(require("admin"))):
+    """New data encryption key version for this tenant; existing data stays readable."""
+    v = crypto.rotate_dek(caller.tenant_id)
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="keys.rotate_dek",
+                     resource="tenant_keys", details={"version": v})
+    return {"active_version": v}
+
+
+@router.post("/v1/admin/keys/rewrap")
+def rewrap_keys(caller: Caller = Depends(require("admin"))):
+    """Run after rotating the KEK in Vault/HSM: re-wraps all DEKs under the newest KEK version."""
+    n = crypto.rewrap_all(caller.tenant_id)
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="keys.rewrap",
+                     resource="tenant_keys", details={"rewrapped": n})
+    return {"rewrapped": n}

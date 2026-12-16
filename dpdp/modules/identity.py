@@ -35,17 +35,42 @@ def by_token(cur: Cursor, tenant_id, token: str) -> dict | None:
                        (tenant_id, token)).fetchone()
 
 
+def normalise_mobile(m: str) -> str:
+    digits = "".join(ch for ch in m if ch.isdigit())
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+def contact_hashes(cur: Cursor, tenant_id, contact: dict | None) -> tuple[bytes | None, bytes | None]:
+    if not contact:
+        return None, None
+    key = _tenant_key(cur, tenant_id)
+    e = crypto.lookup_hash(key, contact["email"].strip().lower()) if contact.get("email") else None
+    m = crypto.lookup_hash(key, normalise_mobile(contact["mobile"])) if contact.get("mobile") else None
+    return e, m
+
+
+def by_contact(cur: Cursor, tenant_id, identifier: str) -> dict | None:
+    key = _tenant_key(cur, tenant_id)
+    if "@" in identifier:
+        h, col = crypto.lookup_hash(key, identifier.strip().lower()), "email_hash"
+    else:
+        h, col = crypto.lookup_hash(key, normalise_mobile(identifier)), "mobile_hash"
+    return cur.execute(f"SELECT * FROM identity.principals WHERE tenant_id=%s AND {col}=%s AND erased_at IS NULL "
+                       "ORDER BY created_at LIMIT 1", (tenant_id, h)).fetchone()
+
+
 def get_or_create(cur: Cursor, tenant_id, principal_ref: str, *, dob: date | None = None,
                   contact: dict | None = None, locale: str = "en-IN") -> dict:
     existing = resolve(cur, tenant_id, principal_ref)
+    eh, mh = contact_hashes(cur, tenant_id, contact)
     if existing:
         updates, params = [], []
         if dob and not existing["date_of_birth"]:
             updates += ["date_of_birth=%s", "is_minor=%s"]
             params += [dob, age_on(dob) < 18]
         if contact:
-            updates.append("contact_ciphertext=%s")
-            params.append(crypto.encrypt_json(tenant_id, contact))
+            updates += ["contact_ciphertext=%s", "email_hash=coalesce(%s, email_hash)", "mobile_hash=coalesce(%s, mobile_hash)"]
+            params += [crypto.encrypt_json(tenant_id, contact), eh, mh]
         if updates:
             existing = cur.execute(
                 f"UPDATE identity.principals SET {', '.join(updates)} WHERE tenant_id=%s AND principal_token=%s RETURNING *",
@@ -54,12 +79,12 @@ def get_or_create(cur: Cursor, tenant_id, principal_ref: str, *, dob: date | Non
     is_minor = bool(dob and age_on(dob) < 18)
     return cur.execute(
         """INSERT INTO identity.principals (tenant_id, principal_token, ref_hash, ref_ciphertext, contact_ciphertext,
-                                            preferred_locale, date_of_birth, is_minor, guardian_state)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+                                            preferred_locale, date_of_birth, is_minor, guardian_state, email_hash, mobile_hash)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
         (tenant_id, crypto.new_token("pt"), crypto.lookup_hash(_tenant_key(cur, tenant_id), principal_ref),
          crypto.encrypt(tenant_id, principal_ref.encode()),
          crypto.encrypt_json(tenant_id, contact) if contact else None, locale, dob, is_minor,
-         "pending" if is_minor else "not_required")).fetchone()
+         "pending" if is_minor else "not_required", eh, mh)).fetchone()
 
 
 def touch_activity(cur: Cursor, tenant_id, token: str) -> None:
@@ -71,7 +96,7 @@ def shred(cur: Cursor, tenant_id, token: str) -> None:
     """Crypto-shred: remove the link between token and real identity. Ledger rows that reference
     the token remain as unlinkable proof of what was consented."""
     cur.execute("""UPDATE identity.principals
-                      SET ref_ciphertext='\\x00', contact_ciphertext=NULL, date_of_birth=NULL,
+                      SET ref_ciphertext='\\x00', contact_ciphertext=NULL, date_of_birth=NULL, email_hash=NULL, mobile_hash=NULL,
                           ref_hash=decode(md5(random()::text) || md5(random()::text), 'hex'), erased_at=now()
                     WHERE tenant_id=%s AND principal_token=%s""", (tenant_id, token))
 

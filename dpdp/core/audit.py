@@ -79,6 +79,6 @@ def checkpoint(cur: Cursor, tenant_id) -> dict | None:
                                  "merkle_root": root.hex()})
     sig = crypto.sign(msg)
     cur.execute("""INSERT INTO audit.checkpoints (tenant_id, from_seq, to_seq, merkle_root, signature, key_id)
-                   VALUES (%s,%s,%s,%s,%s,%s)""", (tenant_id, from_seq, to_seq, root, sig, settings().signing_key_id))
+                   VALUES (%s,%s,%s,%s,%s,%s)""", (tenant_id, from_seq, to_seq, root, sig, crypto.key_id()))
     return {"from_seq": from_seq, "to_seq": to_seq, "merkle_root": root.hex(), "signature": sig.hex(),
-            "key_id": settings().signing_key_id}
+            "key_id": crypto.key_id()}

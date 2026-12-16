@@ -32,6 +32,19 @@ services:
       DPDP_SIGNING_SEED: ${DPDP_SIGNING_SEED:-}
       DPDP_PUBLIC_BASE_URL: ${DPDP_PUBLIC_BASE_URL:-http://localhost:8000}
       DPDP_ALLOWED_EGRESS_HOSTS: ${DPDP_ALLOWED_EGRESS_HOSTS:-}
+      DPDP_KMS_PROVIDER: ${DPDP_KMS_PROVIDER:-env}
+      VAULT_ADDR: ${VAULT_ADDR:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      DPDP_OIDC_ISSUER: ${DPDP_OIDC_ISSUER:-}
+      DPDP_OIDC_AUDIENCE: ${DPDP_OIDC_AUDIENCE:-}
+      DPDP_UI_OIDC_ISSUER: ${DPDP_UI_OIDC_ISSUER:-}
+      DPDP_UI_OIDC_CLIENT_ID: ${DPDP_UI_OIDC_CLIENT_ID:-}
+      DPDP_SMTP_HOST: ${DPDP_SMTP_HOST:-}
+      DPDP_SMTP_FROM: ${DPDP_SMTP_FROM:-}
+      DPDP_SMS_URL: ${DPDP_SMS_URL:-}
+      DPDP_WORM_BUCKET: ${DPDP_WORM_BUCKET:-}
+      DPDP_WORM_ENDPOINT: ${DPDP_WORM_ENDPOINT:-}
+      DPDP_OUTBOX_DIR: /tmp/dpdp-outbox
     ports: ["8000:8000"]
     depends_on: { migrate: { condition: service_completed_successfully } }
     networks: [internal]

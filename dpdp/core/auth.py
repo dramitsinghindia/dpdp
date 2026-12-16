@@ -1,44 +1,122 @@
-"""API-key authentication with scopes.
+"""Authentication.
 
-In a full deployment the gateway (Envoy + OPA) validates OIDC/JWT for people and mTLS client
-certificates for services, and forwards the subject; this module is the in-process equivalent
-so the platform is secure when run on its own.
+Three kinds of callers:
+
+* Services: `Authorization: Bearer dpdp_<api key>` with scopes (core.api_clients).
+* Staff (DPO, privacy ops, auditors): `Authorization: Bearer <OIDC JWT>` from your IdP (Keycloak, Azure AD,
+  Okta...). Validated against the issuer's JWKS, MFA enforced through `amr`/`acr`, roles mapped to scopes.
+    DPDP_OIDC_ISSUER, DPDP_OIDC_AUDIENCE, DPDP_OIDC_JWKS_URL (defaults to <issuer>/protocol/openid-connect/certs),
+    DPDP_OIDC_TENANT_CLAIM (default 'dpdp_tenant', value = tenant slug), DPDP_OIDC_REQUIRE_MFA (default true),
+    DPDP_OIDC_MFA_ACR (comma list of acceptable acr values), DPDP_ROLE_SCOPES (JSON role -> scopes).
+* Data Principals on the self-service portal: a short-lived session signed by the platform key after OTP.
 """
 from __future__ import annotations
 
+import json
+import os
+import time
 import uuid
 from dataclasses import dataclass
+from functools import lru_cache
 
 from fastapi import Depends, Header
 
 from dpdp.core import crypto, db
 from dpdp.core.errors import Problem
 
+DEFAULT_ROLE_SCOPES = {
+    "dpdp-admin": ["admin"],
+    "dpo": ["consent:admin", "rights:admin", "breach:admin", "breach:approve", "lifecycle:admin", "vendor:admin",
+            "inventory:admin", "governance:admin", "governance:approve", "audit:read"],
+    "privacy-ops": ["consent:admin", "rights:admin", "breach:report", "lifecycle:admin", "vendor:admin", "inventory:admin",
+                    "governance:admin"],
+    "security": ["breach:report", "breach:admin", "audit:read"],
+    "auditor": ["audit:read"],
+}
+
 
 @dataclass(frozen=True)
 class Caller:
-    client_id: uuid.UUID
+    client_id: uuid.UUID | None
     tenant_id: uuid.UUID
     name: str
     scopes: frozenset[str]
+    kind: str = "service"          # service | staff
 
     @property
     def actor(self) -> str:
-        return f"client:{self.name}"
+        return f"{'user' if self.kind == 'staff' else 'client'}:{self.name}"
 
     def has(self, scope: str) -> bool:
         return "admin" in self.scopes or scope in self.scopes
 
 
-def authenticate(authorization: str | None = Header(default=None)) -> Caller:
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise Problem(401, "unauthenticated", "Bearer API key required")
-    key = authorization.split(" ", 1)[1].strip()
+def _api_key(key: str) -> Caller:
     with db.unscoped() as cur:
         row = cur.execute("SELECT * FROM core.authenticate(%s)", (crypto.hash_api_key(key),)).fetchone()
     if not row:
         raise Problem(401, "unauthenticated", "unknown or inactive API key")
     return Caller(row["client_id"], row["tenant_id"], row["name"], frozenset(row["scopes"]))
+
+
+@lru_cache(maxsize=4)
+def _jwks_client(url: str):
+    import jwt
+    return jwt.PyJWKClient(url, cache_keys=True, lifespan=600)
+
+
+_jwks_override = None
+
+
+def set_jwks_client(c) -> None:
+    """Tests inject a JWKS client; production fetches from the IdP inside your network."""
+    global _jwks_override
+    _jwks_override = c
+
+
+def _oidc(token: str) -> Caller:
+    import jwt
+    issuer = os.environ.get("DPDP_OIDC_ISSUER")
+    if not issuer:
+        raise Problem(401, "unauthenticated", "OIDC is not configured")
+    jwks_url = os.environ.get("DPDP_OIDC_JWKS_URL", issuer.rstrip("/") + "/protocol/openid-connect/certs")
+    try:
+        key = (_jwks_override or _jwks_client(jwks_url)).get_signing_key_from_jwt(token).key
+        claims = jwt.decode(token, key, algorithms=["RS256", "ES256", "EdDSA"], issuer=issuer,
+                            audience=os.environ.get("DPDP_OIDC_AUDIENCE", "dpdp-platform"),
+                            options={"require": ["exp", "iat", "sub"]})
+    except Exception as e:  # noqa: BLE001
+        raise Problem(401, "invalid_token", str(e)[:120])
+    if os.environ.get("DPDP_OIDC_REQUIRE_MFA", "true").lower() == "true":
+        amr = set(claims.get("amr") or [])
+        ok_acr = {a for a in os.environ.get("DPDP_OIDC_MFA_ACR", "mfa,2,urn:mace:incommon:iap:silver").split(",") if a}
+        if not (amr & {"mfa", "otp", "hwk", "swk", "totp", "webauthn"} or claims.get("acr") in ok_acr):
+            raise Problem(401, "mfa_required", "Rule 6 access control: sign in with multi-factor authentication")
+    slug = claims.get(os.environ.get("DPDP_OIDC_TENANT_CLAIM", "dpdp_tenant"))
+    with db.unscoped() as cur:
+        tid = cur.execute("SELECT core.tenant_by_slug(%s) AS t", (slug,)).fetchone()["t"] if slug else None
+    if not tid:
+        raise Problem(403, "no_tenant", "token carries no known tenant")
+    roles = set(claims.get("roles") or []) | set((claims.get("realm_access") or {}).get("roles") or [])
+    mapping = json.loads(os.environ.get("DPDP_ROLE_SCOPES", "null")) or DEFAULT_ROLE_SCOPES
+    scopes = frozenset(s for r in roles for s in mapping.get(r, []))
+    if not scopes:
+        raise Problem(403, "no_role", "no DPDP role assigned to this user")
+    name = claims.get("preferred_username") or claims.get("email") or claims["sub"]
+    with db.tx(tid, f"user:{name}") as cur:
+        cur.execute("""INSERT INTO core.staff (tenant_id, subject, email, roles) VALUES (%s,%s,%s,%s)
+                       ON CONFLICT (tenant_id, subject) DO UPDATE SET email=EXCLUDED.email, roles=EXCLUDED.roles,
+                         last_seen_at=now()""", (tid, claims["sub"], claims.get("email"), sorted(roles)))
+    return Caller(None, tid, name, scopes, kind="staff")
+
+
+def authenticate(authorization: str | None = Header(default=None)) -> Caller:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise Problem(401, "unauthenticated", "Bearer token required")
+    token = authorization.split(" ", 1)[1].strip()
+    if token.count(".") == 2 and not token.startswith("dpdp_"):
+        return _oidc(token)
+    return _api_key(token)
 
 
 def require(*scopes: str):
@@ -47,3 +125,37 @@ def require(*scopes: str):
             raise Problem(403, "forbidden", f"requires one of scopes {list(scopes)}")
         return caller
     return dep
+
+
+# ----------------------------------------------------------------- Data Principal sessions
+SESSION_SECONDS = 30 * 60
+
+
+@dataclass(frozen=True)
+class PrincipalSession:
+    tenant_id: uuid.UUID
+    principal_token: str
+    session_id: str
+
+    @property
+    def actor(self) -> str:
+        return f"principal:{self.principal_token}"
+
+
+def issue_principal_session(tenant_id, principal_token: str) -> tuple[str, int]:
+    exp = int(time.time()) + SESSION_SECONDS
+    tok = crypto.sign_compact({"typ": "principal", "tid": str(tenant_id), "pt": principal_token,
+                               "sid": crypto.new_token("ps"), "exp": exp})
+    return tok, exp
+
+
+def principal_session(authorization: str | None = Header(default=None)) -> PrincipalSession:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise Problem(401, "unauthenticated", "sign in with the one-time code first")
+    try:
+        claims = crypto.verify_compact(authorization.split(" ", 1)[1].strip())
+    except Exception:  # noqa: BLE001
+        raise Problem(401, "invalid_session")
+    if claims.get("typ") != "principal" or claims.get("exp", 0) < time.time():
+        raise Problem(401, "session_expired")
+    return PrincipalSession(uuid.UUID(claims["tid"]), claims["pt"], claims["sid"])

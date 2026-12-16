@@ -134,3 +134,125 @@ def scan_postgres(dsn: str, sample_rows: int = 200, schemas: tuple[str, ...] = (
                           "sample_hash": hashlib.sha256(samples[0].encode()).hexdigest() if samples else None})
                 findings.append(f)
     return findings
+
+
+# ---------------------------------------------------------------- more connectors
+def _hash(v) -> str:
+    import hashlib
+    return hashlib.sha256(str(v).encode()).hexdigest()
+
+
+def _flatten(doc, prefix=""):
+    """Yield (dotted_path, scalar) pairs from nested JSON-like documents."""
+    if isinstance(doc, dict):
+        for k, v in doc.items():
+            if k == "_id":
+                continue
+            yield from _flatten(v, f"{prefix}.{k}" if prefix else k)
+    elif isinstance(doc, list):
+        for v in doc[:20]:
+            yield from _flatten(v, f"{prefix}[]")
+    elif doc is not None:
+        yield prefix, doc
+
+
+def _findings_from_columns(columns: dict[str, list], locator_prefix: str) -> list[dict]:
+    out = []
+    for col, samples in columns.items():
+        for f in classify_column(col.split(".")[-1].replace("[]", ""), [str(s) for s in samples]):
+            f.update({"locator": f"{locator_prefix}{col}", "sample_hash": _hash(samples[0]) if samples else None})
+            out.append(f)
+    return out
+
+
+def scan_mongodb(uri: str, sample_docs: int = 200, databases: tuple[str, ...] | None = None) -> list[dict]:
+    """Samples documents with $sample per collection (read-only user recommended)."""
+    from pymongo import MongoClient
+    client = MongoClient(uri, readPreference="secondaryPreferred", serverSelectionTimeoutMS=5000)
+    findings = []
+    for dbname in databases or [d for d in client.list_database_names() if d not in ("admin", "local", "config")]:
+        db = client[dbname]
+        for coll in db.list_collection_names():
+            cols: dict[str, list] = {}
+            for doc in db[coll].aggregate([{"$sample": {"size": sample_docs}}]):
+                for path, val in _flatten(doc):
+                    cols.setdefault(path, []).append(val)
+            findings += _findings_from_columns(cols, f"{dbname}.{coll}.")
+    return findings
+
+
+def scan_s3(bucket: str, prefix: str = "", max_objects: int = 200, max_bytes: int = 256_000, s3=None,
+            endpoint_url: str | None = None) -> list[dict]:
+    """Reads the head of CSV, JSON/NDJSON and text objects. Findings are aggregated per prefix (folder)."""
+    import csv
+    import io
+    import json as _json
+    if s3 is None:
+        import boto3
+        s3 = boto3.client("s3", endpoint_url=endpoint_url)
+    per_prefix: dict[str, dict[str, list]] = {}
+    seen = 0
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            if seen >= max_objects:
+                break
+            key = obj["Key"]
+            folder = key.rsplit("/", 1)[0] + "/" if "/" in key else ""
+            ext = key.lower().rsplit(".", 1)[-1]
+            if ext not in ("csv", "json", "ndjson", "jsonl", "txt", "log", "tsv"):
+                continue
+            seen += 1
+            body = s3.get_object(Bucket=bucket, Key=key, Range=f"bytes=0-{max_bytes}")["Body"].read().decode(errors="ignore")
+            cols = per_prefix.setdefault(folder, {})
+            if ext in ("csv", "tsv"):
+                rows = list(csv.DictReader(io.StringIO(body), delimiter="\t" if ext == "tsv" else ","))[:200]
+                for r in rows:
+                    for k, v in r.items():
+                        if k and v:
+                            cols.setdefault(k, []).append(v)
+            elif ext in ("json", "ndjson", "jsonl"):
+                lines = body.splitlines() if ext != "json" else [body]
+                for line in lines[:200]:
+                    try:
+                        doc = _json.loads(line)
+                    except ValueError:
+                        continue
+                    for path, val in _flatten(doc):
+                        cols.setdefault(path, []).append(val)
+            else:
+                cols.setdefault("(text)", []).extend(body.splitlines()[:200])
+    findings = []
+    for folder, cols in per_prefix.items():
+        findings += _findings_from_columns(cols, f"s3://{bucket}/{folder}#")
+    return findings
+
+
+def scan_csv_export(path: str, system_name: str = "export") -> list[dict]:
+    """HR / CRM tools that only offer exports (Workday, SuccessFactors, Zoho, Salesforce reports)."""
+    import csv
+    cols: dict[str, list] = {}
+    with open(path, newline="", encoding="utf-8", errors="ignore") as f:
+        for i, r in enumerate(csv.DictReader(f)):
+            if i >= 500:
+                break
+            for k, v in r.items():
+                if k and v:
+                    cols.setdefault(k, []).append(v)
+    return _findings_from_columns(cols, f"{system_name}:")
+
+
+def scan_rest(url: str, headers: dict | None = None, records_path: str = "", max_records: int = 200) -> list[dict]:
+    """HR / CRM tools with a JSON API (e.g. a Salesforce SOQL endpoint, Zoho, Freshworks, a Workday RaaS report).
+    `records_path` is a dotted path to the list of records in the response."""
+    import json as _json
+    import urllib.request
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=20) as r:  # noqa: S310 - operator-configured source
+        data = _json.loads(r.read())
+    for part in [p for p in records_path.split(".") if p]:
+        data = data[part]
+    cols: dict[str, list] = {}
+    for rec in (data if isinstance(data, list) else [data])[:max_records]:
+        for path, val in _flatten(rec):
+            cols.setdefault(path, []).append(val)
+    return _findings_from_columns(cols, f"{url.split('?')[0]}#")

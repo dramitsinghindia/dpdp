@@ -111,6 +111,18 @@ def place_hold(body: HoldIn, caller: Caller = Depends(require("lifecycle:admin")
     return row
 
 
+@router.get("/v1/legal-holds")
+def list_holds(active: bool | None = None, caller: Caller = Depends(require("lifecycle:admin", "audit:read"))):
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        q = ("SELECT hold_id, reference, principal_token, system_id, data_categories, reason, placed_by, placed_at,"
+             " released_at, released_by FROM lifecycle.legal_holds")
+        if active is True:
+            q += " WHERE released_at IS NULL"
+        elif active is False:
+            q += " WHERE released_at IS NOT NULL"
+        return cur.execute(q + " ORDER BY placed_at DESC LIMIT 500").fetchall()
+
+
 @router.post("/v1/legal-holds/{hold_id}/release")
 def release_hold(hold_id: uuid.UUID, caller: Caller = Depends(require("lifecycle:admin"))):
     with db.tx(caller.tenant_id, caller.actor) as cur:
@@ -329,6 +341,23 @@ def _start_cascade(body: CascadeIn, caller: Caller) -> dict:
         if body.dry_run:
             raise _DryRun(view)
     return view
+
+
+@router.get("/v1/erasure/cascades")
+def list_cascades(status: str | None = None, limit: int = 200,
+                  caller: Caller = Depends(require("lifecycle:admin", "rights:admin", "audit:read"))):
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        return cur.execute(
+            """SELECT c.cascade_id, c.created_at, c.trigger_type, c.trigger_ref, c.mode, c.status, c.execute_after,
+                      c.deadline, c.completed_at,
+                      count(t.task_id) AS total,
+                      count(t.task_id) FILTER (WHERE t.status = 'done') AS done,
+                      count(t.task_id) FILTER (WHERE t.status IN ('excepted','refused')) AS excepted,
+                      count(t.task_id) FILTER (WHERE t.status = 'failed') AS failed
+                 FROM lifecycle.erasure_cascades c LEFT JOIN lifecycle.erasure_tasks t USING (cascade_id)
+                WHERE (%s::text IS NULL OR c.status = %s)
+                GROUP BY c.cascade_id ORDER BY c.created_at DESC LIMIT %s""",
+            (status, status, max(1, min(limit, 1000)))).fetchall()
 
 
 @router.get("/v1/erasure/cascade/{cascade_id}")

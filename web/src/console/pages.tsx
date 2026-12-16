@@ -1,0 +1,376 @@
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api, qs } from "../api";
+import { Badge, Err, Field, Table, download, fmt, fmtDate, useAction, useLoad } from "../ui";
+
+// ------------------------------------------------------------------ dashboard
+export function Dashboard() {
+  const d = useLoad(() => api.get("/v1/dashboard"));
+  const x = d.data;
+  const stat = (v: any, l: string, warn = false) => <div className="stat"><div className="v" style={warn && v ? { color: "var(--bad)" } : {}}>{v ?? "—"}</div><div className="l">{l}</div></div>;
+  return (
+    <>
+      <h2>DPO dashboard</h2>
+      <Err msg={d.error} />
+      {x && <>
+        <div className="grid">
+          {stat(x.open_breaches.length, "Open breaches", true)}
+          {stat(x.dsar.overdue, "Requests past due", true)}
+          {stat(x.dsar.due_7d, "Requests due in 7 days")}
+          {stat(x.withdrawal_halts.overdue, "Withdrawals not confirmed halted", true)}
+          {stat(x.erasure.pending_receipts, "Erasure receipts pending")}
+          {stat(x.erasure.on_hold, "Erasures on legal hold")}
+          {stat(x.vendors.high_risk, "High-risk processors", true)}
+          {stat(x.dpias.review_due, "DPIAs due for review")}
+          {stat(x.consent.principals, "Data Principals")}
+          {stat(x.consent.withdrawn, "Withdrawn consents")}
+        </div>
+        <div className="card" style={{ marginTop: 16 }}>
+          <h3>Breach clocks</h3>
+          <Table rows={x.open_breaches} empty="No open breaches." cols={[
+            ["Reference", (b: any) => <Link to={`/console/breaches`}>{b.reference_no}</Link>], ["Severity", (b: any) => <Badge v={b.severity} />],
+            ["Status", (b: any) => <Badge v={b.status} />], ["Report due", (b: any) => fmt(b.report_due_effective_at)],
+            ["Hours left", (b: any) => <strong style={{ color: Number(b.hours_remaining) < 12 ? "var(--bad)" : undefined }}>{b.hours_remaining}</strong>]]} />
+        </div>
+        <div className="card">
+          <h3>Notice language coverage</h3>
+          <Table rows={x.notice_locale_coverage} cols={[["Notice", (n: any) => `${n.notice_code} v${n.version}`],
+            ["Locales", (n: any) => <Badge v={n.locales >= n.required ? "complete" : `${n.locales}/${n.required}`} />]]} />
+        </div>
+      </>}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ rights
+export function Requests() {
+  const [status, setStatus] = useState("");
+  const [overdue, setOverdue] = useState(false);
+  const r = useLoad(() => api.get(`/v1/rights/requests${qs({ status, overdue })}`), [status, overdue]);
+  return (
+    <>
+      <h2>Rights requests and grievances</h2>
+      <div className="row card">
+        <select style={{ width: 220 }} value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">All statuses</option>{["received", "in_progress", "awaiting_processor", "on_hold_legal", "fulfilled", "partially_fulfilled", "rejected"].map((s) => <option key={s}>{s}</option>)}
+        </select>
+        <label className="row" style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto" }} checked={overdue} onChange={(e) => setOverdue(e.target.checked)} /> Past due only</label>
+      </div>
+      <Err msg={r.error} />
+      <div className="card"><Table rows={r.data} cols={[
+        ["Reference", (x: any) => <Link to={`/console/requests/${x.request_id}`}>{x.reference_no}</Link>], ["Type", (x: any) => x.type],
+        ["Status", (x: any) => <Badge v={x.status} />], ["Received", (x: any) => fmtDate(x.received_at)],
+        ["Due", (x: any) => <span style={{ color: new Date(x.due_at) < new Date() ? "var(--bad)" : undefined }}>{fmtDate(x.due_at)}</span>],
+        ["Escalation", (x: any) => (x.escalation_level ? <Badge v={`level ${x.escalation_level}`} /> : "—")]]} /></div>
+    </>
+  );
+}
+
+export function RequestDetail() {
+  const { id } = useParams();
+  const r = useLoad(() => api.get(`/v1/rights/requests/${id}`), [id]);
+  const a = useAction();
+  const [summary, setSummary] = useState("");
+  const x = r.data;
+  if (!x) return <Err msg={r.error} />;
+  const task = (t: any, status: string) => a.run(async () => {
+    const reason = status === "excepted" ? prompt("Reason the principal will be told (e.g. statutory retention under ...)") : null;
+    if (status === "excepted" && !reason) return;
+    await api.post(`/v1/rights/requests/${id}/tasks/${t.task_id}`, { status, exception_reason: reason });
+    r.reload();
+  });
+  return (
+    <>
+      <h2>{x.reference_no} · {x.type}</h2>
+      <Err msg={a.error} />
+      <div className="card">
+        <p><Badge v={x.status} /> received {fmt(x.received_at)}, due {fmt(x.due_at)} · channel {x.channel} · acting as {x.acting_as}</p>
+        {Object.keys(x.details).length > 0 && <pre>{JSON.stringify(x.details, null, 2)}</pre>}
+        {x.type === "access" && <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-access.json`, JSON.stringify(await api.get(`/v1/rights/requests/${id}/access-report`), null, 2)))}>Download access report</button>}
+      </div>
+      <div className="card">
+        <h3>Fulfilment tasks</h3>
+        <Table rows={x.tasks} empty="No per-system tasks (handled by erasure cascade or ticket only)." cols={[
+          ["System", (t: any) => t.system], ["Asset", (t: any) => <span className="mono">{t.locator}</span>], ["Action", (t: any) => t.action],
+          ["Status", (t: any) => <Badge v={t.status} />],
+          ["", (t: any) => t.status === "open" && <div className="row"><button disabled={a.busy} onClick={() => task(t, "done")}>Done</button><button className="secondary" disabled={a.busy} onClick={() => task(t, "excepted")}>Exception</button></div>]]} />
+      </div>
+      <div className="card">
+        <h3>SLA</h3>
+        <Table rows={x.sla_events} empty="No SLA events yet." cols={[["Event", (e: any) => e.event], ["At", (e: any) => fmt(e.at)]]} />
+      </div>
+      {!x.closed_at && <div className="card">
+        <h3>Close</h3>
+        <Field label="Summary sent to the Data Principal"><textarea rows={3} value={summary} onChange={(e) => setSummary(e.target.value)} /></Field>
+        <div className="row">
+          {["fulfilled", "partially_fulfilled", "rejected"].map((s) => <button key={s} disabled={a.busy || !summary} className={s === "rejected" ? "danger" : ""}
+            onClick={() => a.run(() => api.post(`/v1/rights/requests/${id}/close`, { status: s, summary })).then(r.reload)}>{s.replace("_", " ")}</button>)}
+          <button className="secondary" disabled={a.busy} onClick={() => a.run(() => api.post(`/v1/rights/requests/${id}/escalate`)).then(r.reload)}>Escalate to DPO</button>
+        </div>
+      </div>}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ breaches
+export function Breaches() {
+  const list = useLoad(() => api.get("/v1/breaches"));
+  const a = useAction();
+  const now = new Date().toISOString().slice(0, 16);
+  const [f, setF] = useState({ title: "", detected_at: now, aware_at: now, nature: "unauthorised_access", data_categories: "contact", affected_principals_est: "", data_encrypted: "false", description: "" });
+  const create = (e: React.FormEvent) => { e.preventDefault(); a.run(() => api.post("/v1/breaches", { ...f, detected_at: new Date(f.detected_at).toISOString(), aware_at: new Date(f.aware_at).toISOString(),
+    data_categories: f.data_categories.split(",").map((s) => s.trim()).filter(Boolean), affected_principals_est: f.affected_principals_est ? Number(f.affected_principals_est) : null,
+    data_encrypted: f.data_encrypted === "true" })).then(list.reload); };
+  return (
+    <>
+      <h2>Personal data breaches</h2>
+      <div className="card"><Table rows={list.data} empty="No incidents recorded." cols={[
+        ["Reference", (b: any) => <Link to={`/console/breaches/${b.incident_id}`}>{b.reference_no}</Link>], ["Title", (b: any) => b.title],
+        ["Severity", (b: any) => <Badge v={b.severity} />], ["Status", (b: any) => <Badge v={b.status} />],
+        ["Aware at", (b: any) => fmt(b.aware_at)], ["Board report due", (b: any) => fmt(b.report_due_effective_at)]]} /></div>
+      <div className="card">
+        <h3>Report a breach</h3>
+        <p className="muted">Every personal data breach must be intimated to affected Data Principals and the Board. The 72-hour clock starts at "aware at".</p>
+        <Err msg={a.error} />
+        <form onSubmit={create}>
+          <Field label="Title"><input required value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
+          <div className="row">
+            <Field label="Detected at"><input type="datetime-local" value={f.detected_at} onChange={(e) => setF({ ...f, detected_at: e.target.value })} /></Field>
+            <Field label="Aware at (clock starts)"><input type="datetime-local" value={f.aware_at} onChange={(e) => setF({ ...f, aware_at: e.target.value })} /></Field>
+            <Field label="Nature"><select value={f.nature} onChange={(e) => setF({ ...f, nature: e.target.value })}>{["unauthorised_access", "unauthorised_disclosure", "loss", "alteration", "destruction", "unavailability"].map((n) => <option key={n}>{n}</option>)}</select></Field>
+          </div>
+          <div className="row">
+            <Field label="Data categories (comma separated)"><input value={f.data_categories} onChange={(e) => setF({ ...f, data_categories: e.target.value })} /></Field>
+            <Field label="Affected principals (estimate)"><input type="number" value={f.affected_principals_est} onChange={(e) => setF({ ...f, affected_principals_est: e.target.value })} /></Field>
+            <Field label="Data encrypted?"><select value={f.data_encrypted} onChange={(e) => setF({ ...f, data_encrypted: e.target.value })}><option value="false">No / unknown</option><option value="true">Yes</option></select></Field>
+          </div>
+          <Field label="What happened"><textarea rows={3} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
+          <button disabled={a.busy}>Record incident and start clock</button>
+        </form>
+      </div>
+    </>
+  );
+}
+
+const DRAFT_FIELDS: Record<string, string[]> = {
+  principals: ["description", "consequences", "mitigation", "safety_steps"],
+  board_initial: ["description", "likely_impact"],
+  board_detailed: ["facts", "circumstances", "reasons", "mitigation_measures", "findings_on_person_responsible", "remedial_measures"],
+};
+
+export function BreachDetail() {
+  const { id } = useParams();
+  const b = useLoad(() => api.get(`/v1/breaches/${id}`), [id]);
+  const a = useAction();
+  const [recipient, setRecipient] = useState("principals");
+  const [facts, setFacts] = useState<Record<string, string>>({});
+  const [patch, setPatch] = useState({ root_cause: "", mitigation: "" });
+  const x = b.data;
+  if (!x) return <Err msg={b.error} />;
+  const act = (fn: () => Promise<any>) => a.run(fn).then(b.reload);
+  return (
+    <>
+      <h2>{x.reference_no} · {x.title}</h2>
+      <Err msg={a.error} />
+      <div className="grid">
+        <div className="stat"><div className="v">{x.clock.hours_remaining ?? "filed"}</div><div className="l">Hours to detailed report</div></div>
+        <div className="stat"><div className="v"><Badge v={x.severity} /></div><div className="l">Severity</div></div>
+        <div className="stat"><div className="v">{x.affected.notified}/{x.affected.identified}</div><div className="l">Principals notified / identified</div></div>
+        <div className="stat"><div className="v"><Badge v={x.status} /></div><div className="l">Status</div></div>
+      </div>
+      <div className="card" style={{ marginTop: 16 }}>
+        <h3>Intimations</h3>
+        <Table rows={x.intimations} empty="No intimations drafted." cols={[["Recipient", (i: any) => i.recipient], ["Status", (i: any) => <Badge v={i.status} />],
+          ["Approved by", (i: any) => i.approved_by ?? "—"], ["Sent", (i: any) => fmt(i.sent_at)],
+          ["", (i: any) => <div className="row">
+            {i.status === "draft" && <button disabled={a.busy} onClick={() => act(() => api.post(`/v1/breaches/${id}/intimations/${i.intimation_id}/approve`))}>Approve (DPO)</button>}
+            {i.status === "approved" && <button disabled={a.busy} onClick={() => act(() => api.post(`/v1/breaches/${id}/intimations/${i.intimation_id}/send`, { external_ref: i.recipient.startsWith("board") ? prompt("Board acknowledgement number, if filed on the portal") : null }))}>Send</button>}
+          </div>]]} />
+        <h3>Draft a new intimation</h3>
+        <Field label="Recipient"><select value={recipient} onChange={(e) => { setRecipient(e.target.value); setFacts({}); }}>
+          <option value="principals">Affected Data Principals</option><option value="board_initial">Board: intimation without delay</option><option value="board_detailed">Board: detailed report (72 hours)</option></select></Field>
+        {DRAFT_FIELDS[recipient].map((k) => <Field key={k} label={k.replace(/_/g, " ")}><textarea rows={2} value={facts[k] || ""} onChange={(e) => setFacts({ ...facts, [k]: e.target.value })} /></Field>)}
+        <button disabled={a.busy} onClick={() => act(() => api.post(`/v1/breaches/${id}/intimations`, { recipient, facts }))}>Save draft</button>
+      </div>
+      <div className="card">
+        <h3>Investigation</h3>
+        <Field label="Root cause"><textarea rows={2} defaultValue={x.root_cause || ""} onChange={(e) => setPatch({ ...patch, root_cause: e.target.value })} /></Field>
+        <Field label="Mitigation"><textarea rows={2} defaultValue={x.mitigation || ""} onChange={(e) => setPatch({ ...patch, mitigation: e.target.value })} /></Field>
+        <div className="row">
+          <button disabled={a.busy} onClick={() => act(() => api.patch(`/v1/breaches/${id}`, Object.fromEntries(Object.entries(patch).filter(([, v]) => v))))}>Save</button>
+          <button className="secondary" disabled={a.busy} onClick={() => act(() => api.patch(`/v1/breaches/${id}`, { status: "contained", note: "Contained" }))}>Mark contained</button>
+          <button className="secondary" disabled={a.busy} onClick={() => { const until = prompt("Extension requested until (YYYY-MM-DDTHH:MM)"); const reason = until && prompt("Reason for the Board"); if (until && reason) act(() => api.post(`/v1/breaches/${id}/extensions`, { requested_until: new Date(until).toISOString(), reason })); }}>Request extension</button>
+          <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-evidence.json`, JSON.stringify(await api.get(`/v1/breaches/${id}/evidence-pack`), null, 2)))}>Evidence pack</button>
+        </div>
+        {x.extensions.map((e: any) => <p key={e.extension_id}>Extension to {fmt(e.requested_until)}: <Badge v={e.board_decision} />
+          {e.board_decision === "pending" && <> <button className="secondary" onClick={() => act(() => api.post(`/v1/breaches/${id}/extensions/${e.extension_id}/decision`, { decision: "granted", granted_until: e.requested_until }))}>Record grant</button>
+            <button className="secondary" onClick={() => act(() => api.post(`/v1/breaches/${id}/extensions/${e.extension_id}/decision`, { decision: "denied" }))}>Record denial</button></>}</p>)}
+      </div>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ consent
+export function ConsentPage() {
+  const purposes = useLoad(() => api.get("/v1/purposes"));
+  const notices = useLoad(() => api.get("/v1/notices"));
+  const a = useAction();
+  const [p, setP] = useState({ code: "", title: "", data_categories: "", lawful_basis: "consent", legitimate_use_clause: "", tags: "", is_essential: false });
+  return (
+    <>
+      <h2>Consent and notices</h2>
+      <Err msg={a.error || purposes.error} />
+      <div className="card">
+        <h3>Purposes</h3>
+        <Table rows={purposes.data} cols={[["Code", (x: any) => <span className="mono">{x.code}</span>], ["Title", (x: any) => x.title],
+          ["Basis", (x: any) => x.lawful_basis === "consent" ? "consent" : `legitimate use (${x.legitimate_use_clause})`],
+          ["Data", (x: any) => x.data_categories.join(", ")], ["Tags", (x: any) => x.tags.join(", ") || "—"], ["Essential", (x: any) => (x.is_essential ? "yes" : "")]]} />
+        <h3>Add purpose</h3>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/purposes", { ...p, data_categories: p.data_categories.split(",").map((s) => s.trim()).filter(Boolean),
+          tags: p.tags.split(",").map((s) => s.trim()).filter(Boolean), legitimate_use_clause: p.legitimate_use_clause || null })).then(purposes.reload); }}>
+          <input placeholder="code (snake_case)" value={p.code} onChange={(e) => setP({ ...p, code: e.target.value })} style={{ flex: 1 }} required />
+          <input placeholder="Title" value={p.title} onChange={(e) => setP({ ...p, title: e.target.value })} style={{ flex: 2 }} required />
+          <input placeholder="data categories" value={p.data_categories} onChange={(e) => setP({ ...p, data_categories: e.target.value })} style={{ flex: 2 }} required />
+          <select value={p.lawful_basis} onChange={(e) => setP({ ...p, lawful_basis: e.target.value })} style={{ flex: 1 }}><option value="consent">consent</option><option value="legitimate_use">legitimate use</option></select>
+          {p.lawful_basis === "legitimate_use" && <input placeholder="Section 7 clause" value={p.legitimate_use_clause} onChange={(e) => setP({ ...p, legitimate_use_clause: e.target.value })} style={{ flex: 1 }} />}
+          <input placeholder="tags: profiling, targeted_ads" value={p.tags} onChange={(e) => setP({ ...p, tags: e.target.value })} style={{ flex: 2 }} />
+          <label className="row" style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto" }} checked={p.is_essential} onChange={(e) => setP({ ...p, is_essential: e.target.checked })} /> essential</label>
+          <button disabled={a.busy}>Add</button>
+        </form>
+      </div>
+      <div className="card">
+        <h3>Notices</h3>
+        <Table rows={notices.data} cols={[["Notice", (n: any) => n.notice_code], ["Version", (n: any) => n.version], ["Status", (n: any) => <Badge v={n.status} />],
+          ["Locales", (n: any) => n.locales], ["Content hash", (n: any) => <span className="mono">{n.content_hash?.slice(0, 16)}…</span>], ["Published", (n: any) => fmt(n.published_at)],
+          ["", (n: any) => n.status === "draft" && <button disabled={a.busy} onClick={() => a.run(() => api.post(`/v1/notices/${n.notice_code}/versions/${n.version}/publish`, {})).then(notices.reload)}>Publish</button>]]} />
+        <p className="muted">Drafts are created through the API (POST /v1/notices) by your content team, with one item per purpose per locale. Publishing checks all 23 languages are present.</p>
+      </div>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ erasure
+export function Erasure() {
+  const c = useLoad(() => api.get("/v1/erasure/cascades"));
+  const holds = useLoad(() => api.get("/v1/legal-holds"));
+  const a = useAction();
+  const [h, setH] = useState({ reference: "", reason: "", principal_ref: "", system_code: "" });
+  return (
+    <>
+      <h2>Retention and erasure</h2>
+      <Err msg={a.error || c.error} />
+      <div className="card"><h3>Erasure cascades</h3><Table rows={c.data} cols={[
+        ["Started", (x: any) => fmt(x.created_at)], ["Trigger", (x: any) => `${x.trigger_type}${x.trigger_ref ? ` · ${x.trigger_ref}` : ""}`],
+        ["Status", (x: any) => <Badge v={x.status} />], ["Erase after", (x: any) => fmt(x.execute_after)],
+        ["Tasks", (x: any) => `${x.done}/${x.total} done${x.excepted ? `, ${x.excepted} excepted` : ""}${x.failed ? `, ${x.failed} failed` : ""}`]]} /></div>
+      <div className="card"><h3>Legal holds</h3>
+        <Table rows={holds.data} empty="No legal holds." cols={[["Reference", (x: any) => x.reference], ["Reason", (x: any) => x.reason], ["Placed", (x: any) => fmt(x.placed_at)],
+          ["Released", (x: any) => fmt(x.released_at)], ["", (x: any) => !x.released_at && <button className="secondary" onClick={() => a.run(() => api.post(`/v1/legal-holds/${x.hold_id}/release`)).then(() => { holds.reload(); c.reload(); })}>Release</button>]]} />
+        <h3>Place a hold</h3>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/legal-holds", { ...h, principal_ref: h.principal_ref || null, system_code: h.system_code || null })).then(holds.reload); }}>
+          <input placeholder="Reference (case no.)" value={h.reference} onChange={(e) => setH({ ...h, reference: e.target.value })} required style={{ flex: 1 }} />
+          <input placeholder="Reason" value={h.reason} onChange={(e) => setH({ ...h, reason: e.target.value })} required style={{ flex: 2 }} />
+          <input placeholder="Principal ref (optional)" value={h.principal_ref} onChange={(e) => setH({ ...h, principal_ref: e.target.value })} style={{ flex: 1 }} />
+          <input placeholder="System code (optional)" value={h.system_code} onChange={(e) => setH({ ...h, system_code: e.target.value })} style={{ flex: 1 }} />
+          <button disabled={a.busy}>Place hold</button>
+        </form>
+      </div>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ inventory
+export function Inventory() {
+  const g = useLoad(() => api.get("/v1/inventory/lineage"));
+  const r = useLoad(() => api.get("/v1/inventory/ropa"));
+  const toCsv = (rows: any[]) => {
+    const cols = Object.keys(rows[0] || {});
+    const esc = (v: any) => `"${String(Array.isArray(v) ? v.join("; ") : v ?? "").replace(/"/g, '""')}"`;
+    return [cols.join(","), ...rows.map((x) => cols.map((c) => esc(x[c])).join(","))].join("\n");
+  };
+  return (
+    <>
+      <h2>Data map and Record of Processing</h2>
+      <Err msg={g.error || r.error} />
+      <div className="card"><h3>Lineage: purpose → data asset → processor</h3>{g.data && <Lineage g={g.data} />}</div>
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between" }}><h3>RoPA</h3>
+          {r.data && <button className="secondary" onClick={() => download("ropa.csv", toCsv(r.data!), "text/csv")}>Export CSV</button>}</div>
+        <Table rows={r.data} cols={[["Purpose", (x: any) => x.title], ["Basis", (x: any) => x.lawful_basis], ["Data", (x: any) => x.data_categories.join(", ")],
+          ["Systems", (x: any) => x.systems.join(", ") || "—"], ["Processors", (x: any) => x.processors.join(", ") || "—"],
+          ["Cross-border", (x: any) => (x.cross_border ? <Badge v="yes" /> : "no")], ["Retention", (x: any) => x.retention || "—"]]} />
+      </div>
+    </>
+  );
+}
+
+function Lineage({ g }: { g: { nodes: any[]; edges: any[] } }) {
+  const cols = ["purpose", "asset", "processor"].map((t) => g.nodes.filter((n) => n.type === t));
+  const W = 960, colX = [20, 360, 700], bw = 240, bh = 34, gap = 12;
+  const pos: Record<string, { x: number; y: number }> = {};
+  cols.forEach((c, i) => c.forEach((n, j) => (pos[n.id] = { x: colX[i], y: 40 + j * (bh + gap) })));
+  const H = 60 + Math.max(1, ...cols.map((c) => c.length)) * (bh + gap);
+  const fill = { purpose: "#e8f0fc", asset: "#f3f4f7", processor: "#fdf0d9" } as Record<string, string>;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Data lineage">
+      {["Purposes", "Data assets", "Processors"].map((t, i) => <text key={t} x={colX[i]} y={22} fontSize={13} fontWeight={600} fill="#5b6575">{t}</text>)}
+      {g.edges.map((e, i) => { const a = pos[e.from], b = pos[e.to]; if (!a || !b) return null;
+        return <path key={i} d={`M${a.x + bw} ${a.y + bh / 2} C${a.x + bw + 50} ${a.y + bh / 2} ${b.x - 50} ${b.y + bh / 2} ${b.x} ${b.y + bh / 2}`}
+          fill="none" stroke={e.cross_border ? "#b3261e" : "#9aa4b4"} strokeWidth={1.2} strokeDasharray={e.cross_border ? "4 3" : undefined} />; })}
+      {g.nodes.map((n) => { const p = pos[n.id]; if (!p) return null;
+        return <g key={n.id}><rect x={p.x} y={p.y} width={bw} height={bh} rx={6} fill={fill[n.type]} stroke="#c9d0dc" />
+          <text x={p.x + 10} y={p.y + 21} fontSize={12} fill="#1d2430">{String(n.label).slice(0, 34)}</text></g>; })}
+    </svg>
+  );
+}
+
+// ------------------------------------------------------------------ vendors
+export function Vendors() {
+  const v = useLoad(() => api.get("/v1/processors"));
+  const a = useAction();
+  const [links, setLinks] = useState<any[] | null>(null);
+  const [due, setDue] = useState("");
+  return (
+    <>
+      <h2>Data Processors</h2>
+      <Err msg={a.error || v.error} />
+      <div className="card"><Table rows={v.data} cols={[["Processor", (x: any) => x.legal_name], ["Status", (x: any) => <Badge v={x.status} />],
+        ["Risk", (x: any) => <Badge v={x.risk_score >= 70 ? `high ${x.risk_score}` : x.risk_score >= 40 ? `medium ${x.risk_score}` : `low ${x.risk_score}`} />],
+        ["Locations", (x: any) => x.processing_locations.join(", ")], ["DPA expires", (x: any) => fmtDate(x.dpa_expires_on)],
+        ["Overdue attestations", (x: any) => x.overdue_attestations || "—"]]} /></div>
+      <div className="card">
+        <h3>Start an attestation campaign</h3>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/attestations/campaigns", { campaign: `attestation-${due}`, due_on: due })).then((r) => r && setLinks(r.links)); }}>
+          <input type="date" required value={due} onChange={(e) => setDue(e.target.value)} style={{ width: 200 }} /><button disabled={a.busy}>Create links</button>
+        </form>
+        {links && <><p>Send each processor its single-use link:</p><Table rows={links} cols={[["Processor", (l: any) => l.processor], ["Link", (l: any) => <span className="mono">{l.url}</span>]]} /></>}
+      </div>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ audit
+export function AuditPage() {
+  const [action, setAction] = useState("");
+  const ev = useLoad(() => api.get(`/v1/audit/events${qs({ action: action ? `${action}*` : "", limit: 200 })}`), [action]);
+  const ver = useLoad(() => api.get("/v1/audit/verify"));
+  const a = useAction();
+  return (
+    <>
+      <h2>Audit log and evidence export</h2>
+      <Err msg={a.error || ev.error} />
+      <div className="card">
+        {ver.data && <p>Hash chain: <Badge v={ver.data.valid ? "valid" : `broken at ${ver.data.broken_at}`} /> {ver.data.events_checked} events checked. Latest signed checkpoint: {ver.data.recent_checkpoints?.[0]?.to_seq ?? "none yet"}.</p>}
+        <div className="row">
+          <button onClick={() => a.run(async () => download("dpdp-audit-bundle.json", JSON.stringify(await api.get("/v1/audit/export"), null, 2)))}>Export audit bundle (JSON)</button>
+          <button className="secondary" onClick={() => a.run(async () => download("dpdp-audit-bundle.pdf", await api.get("/v1/audit/export?fmt=pdf") as Blob))}>Export PDF</button>
+        </div>
+      </div>
+      <div className="card">
+        <div className="row"><input placeholder="Filter by action prefix, e.g. consent. or breach." value={action} onChange={(e) => setAction(e.target.value)} style={{ maxWidth: 360 }} /></div>
+        <Table rows={ev.data} cols={[["#", (e: any) => e.seq], ["When", (e: any) => fmt(e.occurred_at)], ["Actor", (e: any) => <span className="mono">{e.actor_id}</span>],
+          ["Action", (e: any) => e.action], ["Resource", (e: any) => <span className="mono">{e.resource}</span>], ["Outcome", (e: any) => <Badge v={e.outcome === "success" ? "done" : e.outcome} />]]} />
+      </div>
+    </>
+  );
+}

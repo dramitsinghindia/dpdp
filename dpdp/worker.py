@@ -15,7 +15,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from dpdp.config import settings
-from dpdp.core import audit, crypto, db, events
+from dpdp.core import audit, channels, crypto, db, events, worm
 from dpdp.modules import breach, consent, identity, lifecycle, rights
 
 log = logging.getLogger("dpdp.worker")
@@ -126,7 +126,15 @@ def run_deliveries(tid, now: datetime, sender=_post) -> dict:
 
 def run_checkpoint(tid) -> dict | None:
     with db.tx(tid, "worker") as cur:
-        return audit.checkpoint(cur, tid)
+        cp = audit.checkpoint(cur, tid)
+        if cp and worm.enabled():
+            cp["worm"] = worm.export_checkpoint(cur, tid, cp)
+        return cp
+
+
+def run_notifications(tid, now: datetime) -> dict:
+    with db.tx(tid, "worker") as cur:
+        return channels.drain(cur, tid, now)
 
 
 def run_once(now: datetime | None = None, checkpoint: bool = True, sender=_post) -> dict:
@@ -134,7 +142,7 @@ def run_once(now: datetime | None = None, checkpoint: bool = True, sender=_post)
     report = {}
     for tid in tenants():
         r = {"timers": run_timers(tid, now), "majority": run_majority(tid, now), **run_sweeps(tid, now),
-             **run_deliveries(tid, now, sender)}
+             **run_deliveries(tid, now, sender), **run_notifications(tid, now)}
         if checkpoint:
             r["checkpoint"] = run_checkpoint(tid)
         report[str(tid)] = r

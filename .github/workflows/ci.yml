@@ -17,3 +17,18 @@ jobs:
       - run: pytest -q
         env:
           DPDP_TEST_OWNER_DSN: postgresql://postgres:postgres@localhost/postgres
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - run: npm ci && npm run build
+        working-directory: web
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t dpdp-platform:ci .
+      - uses: azure/setup-helm@v4
+      - run: helm lint deploy/helm/dpdp-platform && helm template t deploy/helm/dpdp-platform > /dev/null

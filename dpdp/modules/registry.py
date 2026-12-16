@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date, timedelta
+import secrets
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from dpdp.core import audit, db
+from dpdp.config import settings
+from dpdp.core import audit, crypto, db
 from dpdp.core.auth import Caller, require
 from dpdp.core.errors import Problem
 from dpdp.modules import discovery
@@ -92,14 +94,22 @@ def start_campaign(body: AttestationCampaignIn, caller: Caller = Depends(require
         if body.processor_codes:
             q += " AND code = ANY(%s)"
             params.append(body.processor_codes)
-        n = 0
+        n, links = 0, []
+        q = q.replace("SELECT processor_id", "SELECT processor_id, code")
         for p in cur.execute(q, params).fetchall():
-            cur.execute("""INSERT INTO vendor.attestations (tenant_id, processor_id, campaign, due_on) VALUES (%s,%s,%s,%s)""",
-                        (caller.tenant_id, p["processor_id"], body.campaign, body.due_on))
+            token = secrets.token_urlsafe(32)
+            cur.execute("""INSERT INTO vendor.attestations (tenant_id, processor_id, campaign, due_on, access_token_hash,
+                                                             token_expires_at)
+                           VALUES (%s,%s,%s,%s,%s,%s)""",
+                        (caller.tenant_id, p["processor_id"], body.campaign, body.due_on,
+                         crypto.sha256(token.encode()), datetime.combine(body.due_on, datetime.min.time(), timezone.utc)
+                         + timedelta(days=14)))
+            links.append({"processor": p["code"], "url": f"{settings().public_base_url}/ui/vendor/{token}"})
             n += 1
         audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="attestation.campaign",
                      resource=f"campaign:{body.campaign}", details={"processors": n})
-    return {"campaign": body.campaign, "requested": n}
+    return {"campaign": body.campaign, "requested": n, "links": links,
+            "note": "send each processor its link; links are single-use and expire 14 days after the due date"}
 
 
 class AttestationAnswerIn(BaseModel):

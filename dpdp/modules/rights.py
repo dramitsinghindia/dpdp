@@ -64,6 +64,11 @@ def create_request(body: RequestIn, caller: Caller = Depends(require("rights:wri
         principal = identity.resolve(cur, tid, body.principal_ref)
         if not principal:
             raise Problem(404, "principal_not_found", "no personal data held for this identifier")
+        return create_for_principal(cur, tid, principal, body, caller.actor)
+
+
+def create_for_principal(cur: Cursor, tid, principal: dict, body: RequestIn, actor_name: str) -> dict:
+    if True:
         token = principal["principal_token"]
         actor_token = None
         if body.acting_as != "self":
@@ -106,14 +111,13 @@ def create_request(body: RequestIn, caller: Caller = Depends(require("rights:wri
         notify.queue(cur, tid, principal_token=token, template="dsar_ack", locale=body.locale, channel="email",
                      params={"reference_no": ref, "type": body.type, "received_at": received.strftime("%d %b %Y"),
                              "due_at": due.strftime("%d %b %Y")}, ref_type="rights_request", ref_id=rid)
-        audit.record(cur, tid, actor_type="principal", actor_id=caller.actor, action=f"rights.{body.type}.received",
+        audit.record(cur, tid, actor_type="principal", actor_id=actor_name, action=f"rights.{body.type}.received",
                      resource=f"rights_request:{ref}", details={"principal_token": token, "due_at": due.isoformat()})
-        _start_fulfilment(cur, tid, req, body, principal, caller)
-        out = _view(cur, rid)
-    return out
+        _start_fulfilment(cur, tid, req, body, principal, actor_name)
+        return _view(cur, rid)
 
 
-def _start_fulfilment(cur: Cursor, tid, req: dict, body: RequestIn, principal: dict, caller: Caller) -> None:
+def _start_fulfilment(cur: Cursor, tid, req: dict, body: RequestIn, principal: dict, actor_name: str) -> None:
     from dpdp.modules import consent, lifecycle
     token, rid = principal["principal_token"], req["request_id"]
     if body.type in ("access", "correction", "completion", "updating"):
@@ -124,9 +128,9 @@ def _start_fulfilment(cur: Cursor, tid, req: dict, body: RequestIn, principal: d
         cur.execute("UPDATE rights.requests SET status='in_progress' WHERE request_id=%s", (rid,))
     elif body.type == "erasure":
         purposes = body.details.get("purposes")
-        consent.withdraw_purposes(cur, tid, token, purposes, actor=caller.actor, channel="dsar")
+        consent.withdraw_purposes(cur, tid, token, purposes, actor=actor_name, channel="dsar")
         lifecycle.create_cascade(cur, tid, token=token, trigger_type="dsar", trigger_ref=req["reference_no"],
-                                 purpose_codes=purposes, mode="erase", include_processors=True, actor=caller.actor,
+                                 purpose_codes=purposes, mode="erase", include_processors=True, actor=actor_name,
                                  deadline=req["due_at"])
         cur.execute("""UPDATE rights.requests SET status = CASE WHEN status='received' THEN 'awaiting_processor' ELSE status END
                        WHERE request_id=%s""", (rid,))

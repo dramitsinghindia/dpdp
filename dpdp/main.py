@@ -2,15 +2,17 @@
 split into separate deployments (see deploy/helm) without changing their APIs."""
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from dpdp.core import db
 from dpdp.core.errors import Problem, problem_handler
-from dpdp.modules import admin, breach, consent, governance, identity, lifecycle, registry, rights
+from dpdp.modules import admin, breach, consent, governance, identity, lifecycle, portal, registry, rights
 
 
 @asynccontextmanager
@@ -49,5 +51,38 @@ def healthz():
 
 
 for r in (admin.router, consent.router, identity.router, rights.router, lifecycle.router, breach.router,
-          registry.router, governance.router):
+          registry.router, governance.router, portal.router):
     app.include_router(r)
+
+
+@app.get("/v1/public/ui-config")
+def ui_config():
+    """Public, non-secret settings for the web console (OIDC public client with PKCE)."""
+    issuer, client_id = os.environ.get("DPDP_UI_OIDC_ISSUER"), os.environ.get("DPDP_UI_OIDC_CLIENT_ID")
+    oidc = ({"issuer": issuer.rstrip("/"), "client_id": client_id,
+             "scope": os.environ.get("DPDP_UI_OIDC_SCOPE", "openid profile email")} if issuer and client_id else None)
+    return {"oidc": oidc, "api_key_login": os.environ.get("DPDP_UI_ALLOW_API_KEY_LOGIN", "true") == "true"}
+
+
+# ------------------------------------------------------------------ web UI (portal, console, vendor attestation)
+_UI = Path(__file__).parent / "static" / "ui"
+
+
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse("/ui/console")
+
+
+@app.get("/ui", include_in_schema=False)
+@app.get("/ui/{path:path}", include_in_schema=False)
+def ui(path: str = ""):
+    index = _UI / "index.html"
+    if not index.exists():
+        raise Problem(404, "ui_not_built", "Run `npm run build` in web/ to build the UI.")
+    target = (_UI / path).resolve()
+    if path and target.is_file() and _UI.resolve() in target.parents:
+        resp = FileResponse(target)
+        if path.startswith("assets/"):  # content-hashed file names
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+    return FileResponse(index)  # SPA fallback: client-side routes

@@ -122,6 +122,20 @@ class PublishIn(BaseModel):
     locale_waiver: dict | None = Field(None, description="{'missing_locales': [...], 'reason': ..., 'approved_by': DPO}")
 
 
+@router.get("/v1/notices")
+def list_notices(caller: Caller = Depends(require("consent:admin", "audit:read"))):
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        rows = cur.execute(
+            """SELECT v.notice_code, v.version, v.status, v.published_at, v.published_by, v.created_at,
+                      v.content_hash, v.required_locales,
+                      (SELECT count(DISTINCT i.locale) FROM consent.notice_items i
+                        WHERE i.notice_version_id = v.notice_version_id) AS locales
+                 FROM consent.notice_versions v ORDER BY v.notice_code, v.version DESC""").fetchall()
+    for r in rows:
+        r["content_hash"] = r["content_hash"].hex() if r["content_hash"] else None
+    return rows
+
+
 @router.post("/v1/notices/{notice_code}/versions/{version}/publish")
 def publish_notice(notice_code: str, version: int, body: PublishIn | None = None,
                    caller: Caller = Depends(require("consent:admin"))):
