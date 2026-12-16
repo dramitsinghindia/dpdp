@@ -1,0 +1,21 @@
+{{- if .Values.networkPolicy.enabled }}
+# Default deny; zero external telemetry. Egress only to Postgres, DNS and explicitly listed webhook targets.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: {{ .Release.Name }}-default-deny }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }} } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } } }]
+      ports: [{ port: 8000 }]
+  egress:
+    - to: [{ ipBlock: { cidr: {{ .Values.networkPolicy.postgresCidr }} } }]
+      ports: [{ port: 5432 }]
+    - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ port: 53, protocol: UDP }]
+    {{- range .Values.networkPolicy.egressCidrs }}
+    - to: [{ ipBlock: { cidr: {{ . }} } }]
+      ports: [{ port: 443 }]
+    {{- end }}
+{{- end }}

@@ -1,0 +1,36 @@
+image:
+  repository: harbor.internal.example.in/dpdp/dpdp-platform   # air-gapped: mirror into your registry
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+deploymentProfile: sovereign   # sovereign | airgapped | saas
+
+api:
+  replicas: 3
+  resources: { requests: { cpu: 250m, memory: 256Mi }, limits: { cpu: "1", memory: 512Mi } }
+worker:
+  replicas: 2
+  intervalSeconds: 30
+
+# Secrets are created out of band (Vault Agent / External Secrets / sealed-secrets).
+existingSecret: dpdp-secrets   # keys: DPDP_DATABASE_URL, DPDP_OWNER_DSN, DPDP_APP_PASSWORD, DPDP_MASTER_KEY, DPDP_SIGNING_SEED
+
+config:
+  DPDP_ENV: production
+  DPDP_PUBLIC_BASE_URL: https://privacy.example.in
+  DPDP_ALLOWED_EGRESS_HOSTS: "cm.example.in,hooks.mailer.example.in"
+  DPDP_DSAR_SLA_DAYS: "30"
+
+ingress:
+  enabled: true
+  className: nginx
+  host: privacy.example.in
+  tlsSecret: dpdp-tls
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-protocols: "TLSv1.3"
+    nginx.ingress.kubernetes.io/ssl-ciphers: "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256"
+
+networkPolicy:
+  enabled: true
+  postgresCidr: 10.20.0.0/24       # Patroni cluster
+  egressCidrs: []                  # webhook targets (CM, processors, SMTP/SMS gateway); empty = none

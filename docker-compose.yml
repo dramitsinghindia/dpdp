@@ -1,0 +1,50 @@
+# Local / single-host deployment. For production use deploy/helm with TLS at the ingress,
+# Patroni-managed Postgres, Vault/HSM for DPDP_MASTER_KEY and DPDP_SIGNING_SEED.
+name: dpdp
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: dpdp
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d dpdp"]
+      interval: 5s
+      retries: 20
+    networks: [internal]
+
+  migrate:
+    build: .
+    command: ["python", "scripts/migrate.py"]
+    environment:
+      DPDP_OWNER_DSN: postgresql://postgres:${POSTGRES_PASSWORD:-change-me}@postgres/dpdp
+      DPDP_APP_PASSWORD: ${DPDP_APP_PASSWORD:-change-me-too}
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [internal]
+
+  api:
+    build: .
+    environment: &appenv
+      DPDP_DATABASE_URL: postgresql://dpdp_app:${DPDP_APP_PASSWORD:-change-me-too}@postgres/dpdp
+      DPDP_ENV: ${DPDP_ENV:-dev}
+      DPDP_MASTER_KEY: ${DPDP_MASTER_KEY:-}
+      DPDP_SIGNING_SEED: ${DPDP_SIGNING_SEED:-}
+      DPDP_PUBLIC_BASE_URL: ${DPDP_PUBLIC_BASE_URL:-http://localhost:8000}
+      DPDP_ALLOWED_EGRESS_HOSTS: ${DPDP_ALLOWED_EGRESS_HOSTS:-}
+    ports: ["8000:8000"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    networks: [internal]
+
+  worker:
+    build: .
+    command: ["python", "-m", "dpdp.worker", "--interval", "30"]
+    environment: *appenv
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    networks: [internal]
+
+volumes:
+  pgdata: {}
+
+networks:
+  internal: {}

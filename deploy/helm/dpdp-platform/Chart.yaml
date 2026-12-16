@@ -1,0 +1,6 @@
+apiVersion: v2
+name: dpdp-platform
+description: Self-hosted DPDP Act 2023 / Rules 2025 compliance platform
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
