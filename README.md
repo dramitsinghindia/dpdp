@@ -26,6 +26,7 @@ It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gap
 | Algorithm fairness (Rule 13) | `dpdp/modules/governance.py`, `scripts/fairness_check.py` | Disparate impact (four-fifths rule), demographic parity, equal opportunity and false-positive-rate gaps per protected attribute, stored append-only and attached to the algorithm register. The CLI aggregates predictions locally and sends only counts |
 | Annual SDF audit cycle | `dpdp/modules/governance.py` | For Significant Data Fiduciaries the worker keeps a 12-month cycle open, reminds the DPO 60, 30 and 7 days before it is due, drafts the annual DPIA with the period's facts, seals the evidence bundle, and opens the next cycle when the DPO closes this one with the auditor's report |
 | SaaS operator controls | `dpdp/modules/platform.py` | `/v1/platform/tenants` provisions tenants, sets plans, per-tenant rate limits and Data Principal quotas, and suspends or reactivates tenants. Suspended tenants cannot authenticate, open the portal or get worker runs. The operator never sees tenant data |
+| Other privacy laws | `dpdp/regimes/*.json`, `dpdp/regimes/__init__.py`, `dpdp/modules/privacy.py` | Rule packs for the EU GDPR, UK GDPR (with the Data (Use and Access) Act 2025 stop-the-clock rule) and California CCPA/CPRA next to DPDP. Each pack holds the rights and their deadlines, extensions and acknowledgement times, the legal bases it allows, breach notification duties and a notice checklist, with the date it was last checked against official sources. A tenant turns laws on in the console's Laws page. Requests carry the law they were made under; breaches get one tracked duty per law (GDPR 72 hours to the authority, CCPA 30 days to residents and then 15 days to the Attorney General). CCPA adds "Do Not Sell or Share" and "Limit Sensitive" opt-outs, honours the Global Privacy Control signal, and shows "Opt-out request honoured" in the portal |
 | Worker | `dpdp/worker.py` | Durable timers, inactivity sweeps, overdue receipts, webhook delivery with retries, notification sending, audit checkpoints with WORM export to S3 Object Lock or MinIO, and age of majority |
 | Web SDK | `sdk/web/dpdp-consent.js` | A `<dpdp-consent>` element that renders a notice with one unchecked box per optional purpose and passes the decisions to your backend |
 
@@ -68,6 +69,21 @@ If Docker Hub is unreachable, build with a mirror: `docker build --build-arg BAS
 | API keys | `DPDP_AUTH_CACHE_SECONDS` (default 15; how long a validated key is cached per process) |
 | Housekeeping | `DPDP_OTP_RETENTION_DAYS` (1), `DPDP_SESSION_RETENTION_DAYS` (7), `DPDP_DELIVERY_RETENTION_DAYS` (30), `DPDP_TIMER_RETENTION_DAYS` (90), `DPDP_NOTIFY_RETENTION_DAYS` (400, never below 365) |
 | Other | `DPDP_DB_POOL_MAX`, `DPDP_ENV`, `DPDP_PUBLIC_BASE_URL`, `DPDP_ALLOWED_EGRESS_HOSTS`, `DPDP_DSAR_SLA_DAYS`, `DPDP_VERIFY_CACHE_TTL` |
+
+### Other privacy laws (GDPR, UK GDPR, CCPA/CPRA)
+
+Turn laws on in the console (Laws page) or with `PUT /v1/admin/regimes {"regimes": ["dpdp", "gdpr", "ccpa"]}`. The first is the default for new requests; pass `"regime"` on a request to choose another. With only `dpdp` on, nothing behaves differently.
+
+| Law | Rights requests | Breach duties | Extras |
+| --- | --- | --- | --- |
+| DPDP | `DPDP_DSAR_SLA_DAYS` (default 30), grievances at most 90 days | Board detailed report in 72 hours; principals without delay | Unchanged |
+| EU GDPR | 1 month, `extend` once by 2 more months (Art. 12(3)) | Supervisory authority within 72 hours (Art. 33); data subjects without undue delay when risk is high (Art. 34) | Legal bases of Art. 6; objections stop legitimate-interests processing at once |
+| UK GDPR | As GDPR, ending on a working day; `await-requester` pauses the clock while you wait for information (Art. 12A, in force 5 Feb 2026) | ICO within 72 hours; data subjects when risk is high | |
+| CCPA/CPRA | Know, delete, correct: 45 days, `extend` by 45; acknowledgement in 10 business days. Opt-out and limit: 15 business days | Residents within 30 days (Civ. Code 1798.82, as amended by SB 446 from 1 Jan 2026); Attorney General within 15 days of that when over 500 residents | `opt_out_category` on purposes; `gpc=true` on `/v1/consent/verify` when the browser sent `Sec-GPC: 1`; `/v1/privacy/opt-outs` for status |
+
+Business-day and working-day counts skip weekends. Add public holidays with `DPDP_HOLIDAYS_<LAW>`, for example `DPDP_HOLIDAYS_CCPA=2026-12-25,2027-01-01`. To change a pack without changing code, put a JSON file with the same `code` in `DPDP_REGIME_DIR`. Opt-outs and opt-ins are sent to the `privacy.v1` webhook topic so downstream systems can stop selling or sharing in time.
+
+The packs were checked against official sources on 17 December 2026, and they will go out of date. Have counsel confirm them before you rely on them. The platform still treats anyone under 18 as a child (DPDP), which is stricter than GDPR's 13 to 16 and CCPA's 16.
 
 ### Demo data
 
@@ -156,6 +172,7 @@ The tests create a scratch database. They exercise RLS, triggers and grants agai
 
 - **Translations.** Notice and message templates ship in English and Hindi. The other 21 languages need professional translators. Publishing a notice checks that all 23 are present, or records a DPO waiver.
 - **Penetration test and legal review.** Run an independent pen test and have counsel review the notice text, the Third Schedule periods and the Board filing formats before go-live.
+- **More laws.** Brazil's LGPD, Canada's PIPEDA, Singapore's PDPA and other US state laws need their own packs. Each one is a JSON file plus tests, not a code change. HIPAA, PCI DSS and sector rules need new features as well as packs.
 - **DigiLocker onboarding.** Register as a DigiLocker partner to get client credentials. The mock verifier is refused when `DPDP_ENV=production`.
 
 ## Legal note

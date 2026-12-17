@@ -1,0 +1,35 @@
+{
+  "code": "dpdp",
+  "name": "India: Digital Personal Data Protection Act 2023 and DPDP Rules 2025",
+  "jurisdiction": "IN",
+  "reviewed": "2026-12-17",
+  "regulator": "Data Protection Board of India",
+  "sources": [
+    "https://www.meity.gov.in/data-protection-framework",
+    "DPDP Rules 2025, Rule 7 (breach) and Rule 14 (grievance redressal)"
+  ],
+  "lawful_bases": ["consent", "legitimate_use"],
+  "child_age": 18,
+  "rights": {
+    "access":     {"label": "Right to access information", "ref": "Section 11", "deadline": {"setting": "default_dsar_sla"}},
+    "correction": {"label": "Right to correction", "ref": "Section 12", "deadline": {"setting": "default_dsar_sla"}},
+    "completion": {"label": "Right to completion", "ref": "Section 12", "deadline": {"setting": "default_dsar_sla"}},
+    "updating":   {"label": "Right to updating", "ref": "Section 12", "deadline": {"setting": "default_dsar_sla"}},
+    "erasure":    {"label": "Right to erasure", "ref": "Section 12", "deadline": {"setting": "default_dsar_sla"}},
+    "nomination": {"label": "Right to nominate", "ref": "Section 14", "deadline": {"setting": "default_dsar_sla"}},
+    "grievance":  {"label": "Grievance redressal", "ref": "Section 13, Rule 14", "deadline": {"setting": "default_dsar_sla", "cap_days": 90}}
+  },
+  "breach": [
+    {"recipient": "principals", "label": "Intimate each affected Data Principal", "ref": "Rule 7(1)",
+     "due": {"rule": "without_delay"}},
+    {"recipient": "regulator", "label": "Detailed report to the Data Protection Board", "ref": "Rule 7(2)(b)",
+     "due": {"hours": 72}, "tracked_by": "report_due_at"}
+  ],
+  "notice_elements": [
+    {"id": "data_and_purpose", "text": "Itemised description of the personal data and the specified purpose", "ref": "Rule 3"},
+    {"id": "withdraw", "text": "How to withdraw consent, as easily as it was given", "ref": "Section 6(4), Rule 3"},
+    {"id": "rights", "text": "How to exercise rights and make a grievance", "ref": "Rule 3"},
+    {"id": "board", "text": "How to complain to the Data Protection Board", "ref": "Section 5(1)(iii)"},
+    {"id": "languages", "text": "Available in English and the 22 Eighth Schedule languages", "ref": "Section 5(3)"}
+  ]
+}

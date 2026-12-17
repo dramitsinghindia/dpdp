@@ -15,10 +15,11 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from psycopg import Cursor
 from pydantic import BaseModel, Field
 
+from dpdp import regimes
 from dpdp.config import (
     MINOR_BLOCKED_TAGS,
     REQUIRED_NOTICE_LOCALES,
@@ -38,8 +39,14 @@ router = APIRouter(tags=["consent"])
 class PurposeIn(BaseModel):
     code: str = Field(pattern=r"^[a-z][a-z0-9_]{2,63}$")
     title: str
-    lawful_basis: Literal["consent", "legitimate_use"] = "consent"
+    lawful_basis: Literal["consent", "legitimate_use", "contract", "legal_obligation", "vital_interests", "public_task",
+                          "legitimate_interests", "notice"] = Field("consent", description=(
+        "consent and legitimate_use (DPDP s.7); contract, legal_obligation, vital_interests, public_task, "
+        "legitimate_interests (GDPR Art. 6); notice (CCPA notice at collection). Must be allowed by an enabled law."))
     legitimate_use_clause: str | None = None
+    basis_note: str | None = Field(None, description="e.g. the legitimate interest pursued, or the law that obliges it")
+    opt_out_category: Literal["sale", "share", "sensitive"] | None = Field(
+        None, description="CCPA: this purpose sells or shares personal information, or uses sensitive personal information")
     data_categories: list[str]
     tags: list[str] = []
     child_exemption: str | None = None
@@ -49,13 +56,22 @@ class PurposeIn(BaseModel):
 @router.post("/v1/purposes", status_code=201)
 def create_purpose(body: PurposeIn, caller: Caller = Depends(require("consent:admin"))):
     with db.tx(caller.tenant_id, caller.actor) as cur:
+        codes = regimes.for_tenant(cur, caller.tenant_id)
+        if body.lawful_basis not in regimes.allowed_bases(codes):
+            raise Problem(422, "basis_not_allowed", f"{body.lawful_basis} is not a legal basis under {', '.join(codes)}")
+        if not body.basis_note and any(body.lawful_basis in regimes.get(c).get("basis_note_required", []) for c in codes):
+            raise Problem(422, "basis_note_required", f"say what the {body.lawful_basis} is (shown in notices and records)")
+        if body.opt_out_category and not regimes.honours_gpc(codes) and not any(
+                "opt_out" in regimes.get(c)["rights"] for c in codes):
+            raise Problem(422, "opt_out_category_unused", "no enabled law has sale/share opt-outs")
         row = cur.execute(
             """INSERT INTO consent.purposes (tenant_id, code, title, lawful_basis, legitimate_use_clause, data_categories,
-                                             tags, child_exemption, is_essential)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                                             tags, child_exemption, is_essential, basis_note, opt_out_category)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT (tenant_id, code) DO NOTHING RETURNING *""",
             (caller.tenant_id, body.code, body.title, body.lawful_basis, body.legitimate_use_clause,
-             body.data_categories, body.tags, body.child_exemption, body.is_essential)).fetchone()
+             body.data_categories, body.tags, body.child_exemption, body.is_essential, body.basis_note,
+             body.opt_out_category)).fetchone()
         if not row:
             raise Problem(409, "purpose_exists", body.code)
         audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="purpose.create",
@@ -350,7 +366,7 @@ def record_consent(body: ConsentIn, caller: Caller = Depends(require("consent:wr
             seen.add(d.purpose)
             p = purpose_by_code(cur, tid, d.purpose)
             if p["lawful_basis"] != "consent":
-                raise Problem(422, "not_a_consent_purpose", f"{d.purpose} relies on legitimate use")
+                raise Problem(422, "not_a_consent_purpose", f"{d.purpose} relies on {p['lawful_basis']}, not consent")
             if p["is_essential"] and d.status == "denied":
                 raise Problem(422, "essential_purpose", f"{d.purpose} is essential; block the service instead")
             if principal["is_minor"] and d.status == "granted" and MINOR_BLOCKED_TAGS & set(p["tags"]) \
@@ -409,7 +425,32 @@ def _purpose_cached(cur: Cursor, tenant_id, code: str) -> dict | None:
     return p
 
 
-def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: datetime | None = None) -> dict:
+NON_CONSENT_BASES = {"contract", "legal_obligation", "vital_interests", "public_task", "notice"}
+
+
+def _opt_out_check(cur: Cursor, tenant_id, p: dict, principal: dict | None, gpc: bool, base: dict) -> dict | None:
+    """CCPA sale/share and sensitive-data opt-outs, GPC, and GDPR objections. Only runs for purposes that need it."""
+    from dpdp.modules import privacy
+    cat, token = p["opt_out_category"], principal["principal_token"] if principal else None
+    if cat in ("sale", "share"):
+        if gpc and regimes.honours_gpc(regimes.for_tenant(cur, tenant_id)):
+            if token:
+                regime = next(c for c in regimes.for_tenant(cur, tenant_id) if regimes.get(c).get("honours_gpc"))
+                privacy.record_opt_out(cur, tenant_id, token, "sale_share", regime=regime, source="gpc", actor="gpc-signal")
+            return {**base, "decision": "deny", "reason": "gpc_opt_out", "opt_out_honoured": True}
+        if token and privacy.opted_out(cur, tenant_id, token, "sale_share"):
+            return {**base, "decision": "deny", "reason": "opted_out", "opt_out_honoured": True}
+        if principal and principal["is_minor"] and p["lawful_basis"] != "consent":
+            return {**base, "decision": "deny", "reason": "minor_requires_opt_in"}
+    if cat == "sensitive" and token and privacy.opted_out(cur, tenant_id, token, "sensitive"):
+        return {**base, "decision": "deny", "reason": "limited_by_principal", "opt_out_honoured": True}
+    if p["lawful_basis"] == "legitimate_interests" and token and privacy.opted_out(cur, tenant_id, token, "objection", p["code"]):
+        return {**base, "decision": "deny", "reason": "objected"}
+    return None
+
+
+def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: datetime | None = None,
+           gpc: bool = False) -> dict:
     """The policy decision point. Never raises for unknown principals: absence of consent is a deny."""
     p = _purpose_cached(cur, tenant_id, purpose_code)
     base = {"purpose": purpose_code, "evaluated_at": datetime.now(UTC).isoformat(),
@@ -422,8 +463,14 @@ def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: da
     base["principal"] = flags
     if flags["minor"] and MINOR_BLOCKED_TAGS & set(p["tags"]) and not p["child_exemption"]:
         return {**base, "decision": "deny", "reason": "minor_restricted_purpose"}
+    if p["opt_out_category"] or p["lawful_basis"] == "legitimate_interests":
+        blocked = _opt_out_check(cur, tenant_id, p, principal, gpc, base)
+        if blocked:
+            return blocked
     if p["lawful_basis"] == "legitimate_use":
         return {**base, "decision": "allow", "basis": "legitimate_use", "clause": p["legitimate_use_clause"]}
+    if p["lawful_basis"] in NON_CONSENT_BASES or p["lawful_basis"] == "legitimate_interests":
+        return {**base, "decision": "allow", "basis": p["lawful_basis"], "basis_note": p["basis_note"]}
     if not principal:
         return {**base, "decision": "deny", "reason": "no_consent"}
     if flags["guardian_managed"] and principal["guardian_state"] != "verified":
@@ -447,10 +494,11 @@ def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: da
 
 @router.get("/v1/consent/verify")
 def verify(principal_ref: str, purpose: str, at: datetime | None = None,
+           gpc: bool = Query(False, description="true when the visitor's browser sent Sec-GPC: 1 (Global Privacy Control)"),
            caller: Caller = Depends(require("consent:verify"))):
     try:
         with db.tx(caller.tenant_id, caller.actor) as cur:
-            d = decide(cur, caller.tenant_id, principal_ref, purpose, at)
+            d = decide(cur, caller.tenant_id, principal_ref, purpose, at, gpc=gpc)
         observability.count("dpdp_consent_decisions_total", decision=d["decision"], reason=d.get("reason", d.get("basis", "")))
         return d
     except Problem:
@@ -468,6 +516,7 @@ class VerifyItem(BaseModel):
 class VerifyBatchIn(BaseModel):
     checks: list[VerifyItem] = Field(max_length=500)
     at: datetime | None = None
+    gpc: bool = False
 
 
 @router.post("/v1/consent/verify:batch")
@@ -475,7 +524,7 @@ def verify_batch(body: VerifyBatchIn, caller: Caller = Depends(require("consent:
     try:
         with db.tx(caller.tenant_id, caller.actor) as cur:
             return {"results": [{"principal_ref": c.principal_ref,
-                                 **decide(cur, caller.tenant_id, c.principal_ref, c.purpose, body.at)}
+                                 **decide(cur, caller.tenant_id, c.principal_ref, c.purpose, body.at, gpc=body.gpc)}
                                 for c in body.checks]}
     except Problem:
         raise

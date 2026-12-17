@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends
 from psycopg import Cursor
 from pydantic import BaseModel, Field
 
+from dpdp import regimes
 from dpdp.config import settings
 from dpdp.core import audit, crypto, db, events, notify
 from dpdp.core.auth import Caller, require
@@ -110,7 +111,10 @@ def report_incident(body: IncidentIn, caller: Caller = Depends(require("breach:a
              body.affected_principals_est, body.involves_children, body.data_encrypted, processor_id, body.locations,
              due, due, body.is_drill)).fetchone()
         _timeline(cur, tid, inc["incident_id"], caller.actor, f"Incident reported: {body.description or body.title}")
-        _schedule_reminders(cur, tid, inc["incident_id"], due)
+        codes = regimes.for_tenant(cur, tid)
+        if "dpdp" in codes:
+            _schedule_reminders(cur, tid, inc["incident_id"], due)
+        _create_duties(cur, tid, inc, codes)
         if processor_id and not body.is_drill:
             cur.execute("UPDATE vendor.processors SET risk_score = least(100, risk_score + 20) WHERE processor_id=%s",
                         (processor_id,))
@@ -121,6 +125,32 @@ def report_incident(body: IncidentIn, caller: Caller = Depends(require("breach:a
                      resource=f"breach:{inc['reference_no']}",
                      details={"severity": severity, "aware_at": body.aware_at, "is_drill": body.is_drill})
         return _view(cur, inc["incident_id"])
+
+
+def _create_duties(cur: Cursor, tid, inc: dict, codes: list[str]) -> None:
+    """One row per notification duty of each enabled law (GDPR Art. 33, CCPA 1798.82, ...)."""
+    for d in regimes.breach_duties(codes, inc["aware_at"]):
+        due = inc["report_due_effective_at"] if (d["regime"], d["recipient"]) == ("dpdp", "regulator") else d["due_at"]
+        row = cur.execute("""INSERT INTO breach.obligations (tenant_id, incident_id, regime, recipient, label, ref, condition,
+                                                             due_at, due_rule)
+                             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING obligation_id""",
+                          (tid, inc["incident_id"], d["regime"], d["recipient"], d["label"], d["ref"], d["condition"], due,
+                           d["due_rule"])).fetchone()
+        if due and d["regime"] != "dpdp":  # DPDP keeps its own 48/24/6/0-hour reminders
+            _schedule_duty(cur, tid, row["obligation_id"], due)
+
+
+def _schedule_duty(cur: Cursor, tid, obligation_id, due: datetime) -> None:
+    for hrs_before in (24, 0):
+        at = due - timedelta(hours=hrs_before)
+        if at > datetime.now(UTC):
+            events.schedule(cur, tid, "breach.duty", obligation_id, at, {"hours_left": hrs_before})
+
+
+def _duties(cur: Cursor, incident_id) -> list[dict]:
+    return cur.execute("""SELECT obligation_id, regime, recipient, label, ref, condition, due_at, due_rule, status, done_at,
+                                 done_by, note FROM breach.obligations WHERE incident_id=%s
+                          ORDER BY due_at NULLS LAST, regime, recipient""", (incident_id,)).fetchall()
 
 
 def _view(cur: Cursor, incident_id) -> dict:
@@ -148,7 +178,7 @@ def _view(cur: Cursor, incident_id) -> dict:
                          "notified": counts["notified"]},
             "data_categories": i["data_categories"], "involves_children": i["involves_children"],
             "root_cause": i["root_cause"], "mitigation": i["mitigation"],
-            "intimations": intimations, "extensions": ext}
+            "intimations": intimations, "extensions": ext, "obligations": _duties(cur, incident_id)}
 
 
 @router.get("/{incident_id}")
@@ -188,6 +218,12 @@ def update_incident(incident_id: uuid.UUID, body: IncidentPatch, caller: Caller 
             if not filed and not body.dismissed_reason:
                 raise Problem(409, "detailed_report_pending",
                               "file the detailed report with the Board first, or give a dismissed_reason")
+        if body.status == "closed" and not body.dismissed_reason:
+            open_ = cur.execute("""SELECT regime, recipient FROM breach.obligations WHERE incident_id=%s AND regime <> 'dpdp'
+                                    AND status='open'""", (incident_id,)).fetchall()
+            if open_:
+                raise Problem(409, "obligations_open", "mark each notification duty done or not required first",
+                              open=[f"{o['regime']}:{o['recipient']}" for o in open_])
         elif body.status and cur_inc["status"] in ("intimated", "report_filed", "closed"):
             raise Problem(409, "status_regression", f"cannot move from {cur_inc['status']} back to {body.status}")
         fields = {k: v for k, v in body.model_dump().items() if v is not None and k != "note"}
@@ -336,6 +372,11 @@ def send_intimation(incident_id: uuid.UUID, intimation_id: uuid.UUID, body: Send
         new_status = {"board_initial": "intimated", "board_detailed": "report_filed"}.get(it["recipient"])
         if new_status:
             cur.execute("UPDATE breach.incidents SET status=%s WHERE incident_id=%s", (new_status, incident_id))
+        dpdp_duty = {"board_detailed": "regulator", "principals": "principals"}.get(it["recipient"])
+        if dpdp_duty:
+            cur.execute("""UPDATE breach.obligations SET status='done', done_at=now(), done_by=%s, note='intimation sent'
+                           WHERE incident_id=%s AND regime='dpdp' AND recipient=%s AND status='open'""",
+                        (caller.actor, incident_id, dpdp_duty))
         if it["recipient"] == "board_detailed":
             cur.execute("UPDATE core.timers SET status='cancelled' WHERE kind='breach.reminder' AND ref_id=%s AND status='scheduled'",
                         (incident_id,))
@@ -414,6 +455,56 @@ def fire_reminder(cur: Cursor, tid, incident_id, hours_left: int) -> None:
     audit.record(cur, tid, actor_type="system", actor_id="breach-clock", action="breach.reminder",
                  resource=f"breach:{i['reference_no']}", outcome="error" if hours_left == 0 else "success",
                  details={"hours_left": hours_left})
+
+
+class DutyIn(BaseModel):
+    status: Literal["done", "not_required"]
+    note: str = Field(min_length=5, description="What was sent and its reference, or why it was not required "
+                                               "(e.g. risk assessed as unlikely; GDPR Art. 33(5) needs this documented)")
+    done_at: datetime | None = None
+
+
+@router.post("/{incident_id}/obligations/{obligation_id}")
+def complete_duty(incident_id: uuid.UUID, obligation_id: uuid.UUID, body: DutyIn,
+                  caller: Caller = Depends(require("breach:admin"))):
+    tid = caller.tenant_id
+    with db.tx(tid, caller.actor) as cur:
+        d = cur.execute("""UPDATE breach.obligations SET status=%s, done_at=%s, done_by=%s, note=%s
+                           WHERE incident_id=%s AND obligation_id=%s AND status='open' RETURNING *""",
+                        (body.status, body.done_at or datetime.now(UTC), caller.actor, body.note, incident_id,
+                         obligation_id)).fetchone()
+        if not d:
+            raise Problem(404, "open_obligation_not_found")
+        events.cancel(cur, tid, "breach.duty", obligation_id)
+        if body.status == "done":
+            # Duties whose clock starts when this one is done (CCPA: Attorney General within 15 days of notifying people).
+            for f in cur.execute("""SELECT obligation_id, regime, recipient FROM breach.obligations WHERE incident_id=%s
+                                    AND status='open' AND due_rule=%s""",
+                                 (incident_id, f"after:{d['recipient']}_notified")).fetchall():
+                due = regimes.follow_on_due(f["regime"], f["recipient"], d["done_at"])
+                cur.execute("UPDATE breach.obligations SET due_at=%s WHERE obligation_id=%s", (due, f["obligation_id"]))
+                if due:
+                    _schedule_duty(cur, tid, f["obligation_id"], due)
+        _timeline(cur, tid, incident_id, caller.actor,
+                  f"{d['regime']} {d['recipient']}: {body.status.replace('_', ' ')}. {body.note}")
+        audit.record(cur, tid, actor_type="user", actor_id=caller.actor, action="breach.duty." + body.status,
+                     resource=f"breach_duty:{obligation_id}", details={"regime": d["regime"], "recipient": d["recipient"]})
+        return _view(cur, incident_id)
+
+
+def fire_duty(cur: Cursor, tid, obligation_id, hours_left: int) -> None:
+    d = cur.execute("""SELECT o.*, i.reference_no, i.is_drill FROM breach.obligations o JOIN breach.incidents i USING (incident_id)
+                       WHERE o.obligation_id=%s""", (obligation_id,)).fetchone()
+    if not d or d["status"] != "open":
+        return
+    msg = f"{d['label']} ({d['regime']}): " + ("deadline reached" if hours_left == 0 else f"{hours_left} hours left")
+    _timeline(cur, tid, d["incident_id"], "breach-clock", msg)
+    if not d["is_drill"]:
+        events.emit(cur, tid, "breach.v1", "breach.deadline", d["reference_no"],
+                    {"hours_left": hours_left, "regime": d["regime"], "recipient": d["recipient"]})
+    audit.record(cur, tid, actor_type="system", actor_id="breach-clock", action="breach.duty.reminder",
+                 resource=f"breach:{d['reference_no']}", outcome="error" if hours_left == 0 else "success",
+                 details={"hours_left": hours_left, "regime": d["regime"], "recipient": d["recipient"]})
 
 
 @router.get("/{incident_id}/drill-report")

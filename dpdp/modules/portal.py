@@ -17,10 +17,11 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from pydantic import BaseModel, Field
 
+from dpdp import regimes
 from dpdp.core import audit, channels, crypto, db, notify
 from dpdp.core.auth import PrincipalSession, issue_principal_session, principal_session
 from dpdp.core.errors import Problem
-from dpdp.modules import consent, identity, rights, verifiers
+from dpdp.modules import consent, identity, privacy, rights, verifiers
 
 router = APIRouter(tags=["portal"])
 log = logging.getLogger("dpdp.portal")
@@ -144,9 +145,48 @@ def me(slug: str, s: PrincipalSession = Depends(principal_session)):
         children = cur.execute("""SELECT DISTINCT child_token FROM identity.guardian_verifications WHERE tenant_id=%s
                                   AND guardian_token=%s AND status='verified'""", (s.tenant_id, s.principal_token)).fetchall()
         t = cur.execute("SELECT legal_name, dpo_contact FROM core.tenants WHERE tenant_id=%s", (s.tenant_id,)).fetchone()
-    return {"data_fiduciary": t["legal_name"], "dpo_contact": t["dpo_contact"], "locale": p["preferred_locale"],
-            "is_minor": p["is_minor"], "consents": consents, "legitimate_uses": legit, "requests": reqs,
-            "nomination": nominee, "children": [c["child_token"] for c in children]}
+        codes = regimes.for_tenant(cur, s.tenant_id)
+        other = cur.execute("""SELECT code AS purpose, title, lawful_basis, basis_note FROM consent.purposes
+                               WHERE tenant_id=%s AND active AND lawful_basis NOT IN ('consent','legitimate_use')
+                               ORDER BY title""", (s.tenant_id,)).fetchall()
+        opt = privacy.active_opt_outs(cur, s.tenant_id, s.principal_token)
+    primary = regimes.get(codes[0])
+    out = {"data_fiduciary": t["legal_name"], "dpo_contact": t["dpo_contact"], "locale": p["preferred_locale"],
+           "is_minor": p["is_minor"], "consents": consents, "legitimate_uses": legit, "requests": reqs,
+           "nomination": nominee, "children": [c["child_token"] for c in children]}
+    if codes != ["dpdp"]:  # DPDP-only organisations see exactly what they saw before
+        out.update({"regimes": codes, "regulator": primary["regulator"], "other_bases": other,
+                    "rights": [{"type": k, "label": v["label"]} for k, v in primary["rights"].items()],
+                    "privacy_choices": {"available": regimes.honours_gpc(codes),
+                                        "sale_share": any(o["kind"] == "sale_share" for o in opt),
+                                        "sensitive": any(o["kind"] == "sensitive" for o in opt),
+                                        "opt_outs": opt}})
+    return out
+
+
+class ChoiceIn(BaseModel):
+    kind: Literal["sale_share", "sensitive"]
+    opted_out: bool
+    gpc: bool = Field(False, description="set by the portal when the browser sends Global Privacy Control")
+
+
+@router.post("/v1/portal/{slug}/me/privacy-choices")
+def my_privacy_choice(slug: str, body: ChoiceIn, s: PrincipalSession = Depends(principal_session)):
+    """Do Not Sell or Share / Limit Sensitive. No identity verification is needed to opt out (Regs 7026(c))."""
+    _session_for(slug, s)
+    with db.tx(s.tenant_id, s.actor) as cur:
+        codes = regimes.for_tenant(cur, s.tenant_id)
+        regime = next((c for c in codes if regimes.get(c).get("honours_gpc")), None)
+        if not regime:
+            raise Problem(404, "not_available")
+        if body.opted_out:
+            privacy.record_opt_out(cur, s.tenant_id, s.principal_token, body.kind, regime=regime,
+                                   source="gpc" if body.gpc else "portal", actor=s.actor)
+        else:
+            privacy.revoke_opt_out(cur, s.tenant_id, s.principal_token, body.kind, source="portal", actor=s.actor)
+        opt = privacy.active_opt_outs(cur, s.tenant_id, s.principal_token)
+    return {"sale_share": any(o["kind"] == "sale_share" for o in opt),
+            "sensitive": any(o["kind"] == "sensitive" for o in opt), "opt_outs": opt}
 
 
 class WithdrawIn(BaseModel):
@@ -213,7 +253,8 @@ def my_grant(slug: str, body: GrantIn, s: PrincipalSession = Depends(principal_s
 
 
 class MyRequestIn(BaseModel):
-    type: Literal["access", "correction", "completion", "updating", "erasure", "nomination", "grievance"]
+    type: rights.RequestType
+    regime: str | None = None
     details: dict = {}
     locale: str = "en-IN"
 
@@ -224,7 +265,7 @@ def my_request(slug: str, body: MyRequestIn, s: PrincipalSession = Depends(princ
     with db.tx(s.tenant_id, s.actor) as cur:
         p = identity.by_token(cur, s.tenant_id, s.principal_token)
         req = rights.RequestIn(principal_ref="(session)", type=body.type, details=body.details, channel="portal",
-                               locale=body.locale)
+                               locale=body.locale, regime=body.regime)
         return rights.create_for_principal(cur, s.tenant_id, p, req, s.actor)
 
 

@@ -26,6 +26,7 @@ export const api = {
   get: <T = any>(p: string, token?: string | null) => call<T>("GET", p, undefined, token),
   post: <T = any>(p: string, b?: unknown, token?: string | null) => call<T>("POST", p, b ?? {}, token),
   patch: <T = any>(p: string, b?: unknown) => call<T>("PATCH", p, b ?? {}),
+  put: <T = any>(p: string, b?: unknown) => call<T>("PUT", p, b ?? {}),
 };
 
 export function qs(o: Record<string, string | number | boolean | undefined | null>) {

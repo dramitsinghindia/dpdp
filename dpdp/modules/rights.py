@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends
 from psycopg import Cursor
 from pydantic import BaseModel, Field
 
-from dpdp.config import settings
+from dpdp import regimes
 from dpdp.core import audit, crypto, db, events, notify
 from dpdp.core.auth import Caller, require
 from dpdp.core.errors import Problem
@@ -24,7 +24,8 @@ from dpdp.modules import identity
 
 router = APIRouter(prefix="/v1/rights", tags=["rights"])
 
-RequestType = Literal["access", "correction", "completion", "updating", "erasure", "nomination", "grievance"]
+RequestType = Literal["access", "correction", "completion", "updating", "erasure", "nomination", "grievance",
+                      "restriction", "portability", "objection", "opt_out", "limit_sensitive"]
 
 
 class RequestIn(BaseModel):
@@ -34,6 +35,8 @@ class RequestIn(BaseModel):
     locale: str = "en-IN"
     acting_as: Literal["self", "guardian", "nominee"] = "self"
     actor_ref: str | None = None
+    regime: str | None = Field(None, description="law the request is made under (dpdp, gdpr, uk_gdpr, ccpa); "
+                                                 "default: the organisation's first enabled regime")
     details: dict = Field(default_factory=dict,
                           description="correction: {'fields': {...new values}}; nomination: {'nominee_name','nominee_contact'}; "
                                       "grievance: {'subject','description'}; erasure: {'purposes': [...]} optional")
@@ -88,11 +91,11 @@ def create_for_principal(cur: Cursor, tid, principal: dict, body: RequestIn, act
                     raise Problem(403, "nomination_not_invoked", "a nominee acts only after the nomination is invoked")
             actor_token = actor["principal_token"] if actor else None
 
-        sla = settings().default_dsar_sla
-        if body.type == "grievance":
-            sla = min(sla, settings().grievance_max)
+        regime = regimes.pick(cur, tid, body.regime)
         received = datetime.now(UTC)
-        due = received + sla
+        due = regimes.request_due(regime, body.type, received)  # DPDP: DPDP_DSAR_SLA_DAYS, grievances capped at 90 days
+        ack_due = regimes.ack_due(regime, body.type, received)
+        sla = due - received
         details = dict(body.details)
         if body.type in ("correction", "completion", "updating") and "fields" in details:
             details = {"fields_enc": crypto.encrypt_json(tid, details.pop("fields")).hex(), **details}
@@ -101,10 +104,10 @@ def create_for_principal(cur: Cursor, tid, principal: dict, body: RequestIn, act
         ref = _reference(cur, tid, body.type)
         req = cur.execute(
             """INSERT INTO rights.requests (tenant_id, reference_no, principal_token, acting_as, actor_token, type, channel,
-                                            locale, details, received_at, due_at, status)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'received') RETURNING *""",
+                                            locale, details, received_at, due_at, status, regime, ack_due_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'received',%s,%s) RETURNING *""",
             (tid, ref, token, body.acting_as, actor_token, body.type, body.channel, body.locale, json.dumps(details),
-             received, due)).fetchone()
+             received, due, regime, ack_due)).fetchone()
         rid = req["request_id"]
         for frac, mark in ((0.5, "warn_50"), (0.8, "warn_80"), (1.0, "breached")):
             events.schedule(cur, tid, "dsar.sla", rid, received + sla * frac, {"mark": mark})
@@ -112,7 +115,11 @@ def create_for_principal(cur: Cursor, tid, principal: dict, body: RequestIn, act
                      params={"reference_no": ref, "type": body.type, "received_at": received.strftime("%d %b %Y"),
                              "due_at": due.strftime("%d %b %Y")}, ref_type="rights_request", ref_id=rid)
         audit.record(cur, tid, actor_type="principal", actor_id=actor_name, action=f"rights.{body.type}.received",
-                     resource=f"rights_request:{ref}", details={"principal_token": token, "due_at": due.isoformat()})
+                     resource=f"rights_request:{ref}", details={"principal_token": token, "due_at": due.isoformat(),
+                                                                **({"regime": regime} if regime != "dpdp" else {})})
+        if ack_due:  # the acknowledgement above went out at once; record that the ack clock was met
+            cur.execute("INSERT INTO rights.sla_events (tenant_id, request_id, event) VALUES (%s,%s,'acknowledged')",
+                        (tid, rid))
         _start_fulfilment(cur, tid, req, body, principal, actor_name)
         return _view(cur, rid)
 
@@ -120,8 +127,19 @@ def create_for_principal(cur: Cursor, tid, principal: dict, body: RequestIn, act
 def _start_fulfilment(cur: Cursor, tid, req: dict, body: RequestIn, principal: dict, actor_name: str) -> None:
     from dpdp.modules import consent, lifecycle
     token, rid = principal["principal_token"], req["request_id"]
-    if body.type in ("access", "correction", "completion", "updating"):
-        action = "export" if body.type == "access" else "correct"
+    if body.type in ("opt_out", "limit_sensitive", "objection"):
+        from dpdp.modules import privacy
+        kind = {"opt_out": "sale_share", "limit_sensitive": "sensitive", "objection": "objection"}[body.type]
+        codes = body.details.get("purposes") if body.type == "objection" else None
+        for code in codes or [None]:
+            privacy.record_opt_out(cur, tid, token, kind, regime=req["regime"], source="request", actor=actor_name,
+                                   purpose_code=code)
+        _close(cur, tid, rid, "fulfilled", {"sale_share": "We have stopped selling or sharing your personal information.",
+                                            "sensitive": "We now use your sensitive personal information only as the law "
+                                                         "allows without your say-so.",
+                                            "objection": "We have stopped the processing you objected to."}[kind], "system")
+    elif body.type in ("access", "correction", "completion", "updating", "portability", "restriction"):
+        action = {"access": "export", "portability": "export", "restriction": "restrict"}.get(body.type, "correct")
         for a in _mapped_assets(cur, tid, token):
             cur.execute("""INSERT INTO rights.fulfilment_tasks (tenant_id, request_id, asset_id, action)
                            VALUES (%s,%s,%s,%s)""", (tid, rid, a["asset_id"], action))
@@ -163,6 +181,8 @@ def _view(cur: Cursor, request_id) -> dict:
             "status": r["status"], "principal_token": r["principal_token"], "acting_as": r["acting_as"],
             "channel": r["channel"], "received_at": r["received_at"], "due_at": r["due_at"], "closed_at": r["closed_at"],
             "escalation_level": r["escalation_level"], "details": details, "outcome": r["outcome"],
+            "regime": r["regime"], "ack_due_at": r["ack_due_at"], "extended_at": r["extended_at"],
+            "extension_reason": r["extension_reason"], "paused_at": r["paused_at"],
             "tasks": tasks, "sla_events": sla}
 
 
@@ -170,7 +190,8 @@ def _view(cur: Cursor, request_id) -> dict:
 def list_requests(status: str | None = None, overdue: bool = False,
                   caller: Caller = Depends(require("rights:admin", "audit:read"))):
     with db.tx(caller.tenant_id, caller.actor) as cur:
-        q = "SELECT request_id, reference_no, type, status, received_at, due_at, escalation_level FROM rights.requests WHERE tenant_id=%s"
+        q = ("SELECT request_id, reference_no, type, status, received_at, due_at, escalation_level, regime "
+             "FROM rights.requests WHERE tenant_id=%s")
         params: list = [caller.tenant_id]
         if status:
             q += " AND status=%s"
@@ -250,7 +271,8 @@ def _close(cur: Cursor, tid, request_id, status: str, summary: str, actor: str) 
     cur.execute("UPDATE core.timers SET status='cancelled' WHERE kind='dsar.sla' AND ref_id=%s AND status='scheduled'",
                 (request_id,))
     notify.queue(cur, tid, principal_token=r["principal_token"], template="dsar_closed", locale=r["locale"],
-                 channel="email", params={"reference_no": r["reference_no"], "status": status, "summary": summary},
+                 channel="email", params={"reference_no": r["reference_no"], "status": status, "summary": summary,
+                                          "regulator": regimes.get(r["regime"])["regulator"]},
                  ref_type="rights_request", ref_id=request_id)
     audit.record(cur, tid, actor_type="service", actor_id=actor, action="rights.request.close",
                  resource=f"rights_request:{r['reference_no']}",
@@ -284,9 +306,107 @@ def _escalate(cur: Cursor, tid, request_id, actor: str, why: str) -> None:
                  resource=f"rights_request:{request_id}", details={"why": why})
 
 
+def _schedule_sla(cur: Cursor, tid, r: dict) -> None:
+    cur.execute("UPDATE core.timers SET status='cancelled' WHERE kind='dsar.sla' AND ref_id=%s AND status='scheduled'",
+                (r["request_id"],))
+    span, now = r["due_at"] - r["received_at"], datetime.now(UTC)
+    for frac, mark in ((0.5, "warn_50"), (0.8, "warn_80"), (1.0, "breached")):
+        at = r["received_at"] + span * frac
+        if at > now or mark == "breached":
+            events.schedule(cur, tid, "dsar.sla", r["request_id"], max(at, now), {"mark": mark})
+
+
+def _open_request(cur: Cursor, request_id) -> dict:
+    r = cur.execute("SELECT * FROM rights.requests WHERE request_id=%s FOR UPDATE", (request_id,)).fetchone()
+    if not r:
+        raise Problem(404, "request_not_found")
+    if r["closed_at"]:
+        raise Problem(409, "request_closed")
+    return r
+
+
+class ExtendIn(BaseModel):
+    reason: str = Field(min_length=10, description="told to the requester, e.g. complexity or number of requests")
+
+
+@router.post("/requests/{request_id}/extend")
+def extend(request_id: uuid.UUID, body: ExtendIn, caller: Caller = Depends(require("rights:admin"))):
+    """Use the extension the law allows (GDPR/UK GDPR: two more months; CCPA: 45 more days). Once, before the deadline."""
+    tid = caller.tenant_id
+    with db.tx(tid, caller.actor) as cur:
+        r = _open_request(cur, request_id)
+        if r["extended_at"]:
+            raise Problem(409, "already_extended")
+        if r["paused_at"]:
+            raise Problem(409, "request_paused", "resume the request first")
+        if datetime.now(UTC) >= r["due_at"]:
+            raise Problem(409, "deadline_passed", "the extension notice must reach the requester before the deadline")
+        pause_shift = r["due_at"] - regimes.request_due(r["regime"], r["type"], r["received_at"])
+        due = regimes.extended_due(r["regime"], r["type"], r["received_at"]) + pause_shift
+        r = cur.execute("""UPDATE rights.requests SET due_at=%s, extended_at=now(), extension_reason=%s
+                           WHERE request_id=%s RETURNING *""", (due, body.reason, request_id)).fetchone()
+        _schedule_sla(cur, tid, r)
+        cur.execute("INSERT INTO rights.sla_events (tenant_id, request_id, event) VALUES (%s,%s,'extended')", (tid, request_id))
+        notify.queue(cur, tid, principal_token=r["principal_token"], template="dsar_extended", locale=r["locale"],
+                     channel="email", params={"reference_no": r["reference_no"], "reason": body.reason,
+                                              "due_at": due.strftime("%d %b %Y"),
+                                              "regulator": regimes.get(r["regime"])["regulator"]},
+                     ref_type="rights_request", ref_id=request_id)
+        audit.record(cur, tid, actor_type="user", actor_id=caller.actor, action="rights.request.extend",
+                     resource=f"rights_request:{r['reference_no']}", details={"due_at": due.isoformat(), "reason": body.reason})
+        return _view(cur, request_id)
+
+
+class AwaitIn(BaseModel):
+    what: str = Field(min_length=5, description="the information needed, e.g. which account or date range")
+
+
+@router.post("/requests/{request_id}/await-requester")
+def await_requester(request_id: uuid.UUID, body: AwaitIn, caller: Caller = Depends(require("rights:admin"))):
+    """Stop the clock while waiting for information reasonably needed (UK GDPR Art. 12A(5))."""
+    tid = caller.tenant_id
+    with db.tx(tid, caller.actor) as cur:
+        r = _open_request(cur, request_id)
+        if not regimes.get(r["regime"]).get("pause_for_clarification"):
+            raise Problem(409, "pause_not_allowed", f"{r['regime']} has no stop-the-clock rule; the deadline keeps running")
+        if r["paused_at"]:
+            raise Problem(409, "already_paused")
+        cur.execute("""UPDATE rights.requests SET paused_at=now(), paused_status=status, status='awaiting_requester'
+                       WHERE request_id=%s""", (request_id,))
+        cur.execute("UPDATE core.timers SET status='cancelled' WHERE kind='dsar.sla' AND ref_id=%s AND status='scheduled'",
+                    (request_id,))
+        cur.execute("INSERT INTO rights.sla_events (tenant_id, request_id, event) VALUES (%s,%s,'clock_paused')",
+                    (tid, request_id))
+        notify.queue(cur, tid, principal_token=r["principal_token"], template="dsar_awaiting_info", locale=r["locale"],
+                     channel="email", params={"reference_no": r["reference_no"], "what": body.what},
+                     ref_type="rights_request", ref_id=request_id)
+        audit.record(cur, tid, actor_type="user", actor_id=caller.actor, action="rights.request.pause",
+                     resource=f"rights_request:{r['reference_no']}", details={"what": body.what})
+        return _view(cur, request_id)
+
+
+@router.post("/requests/{request_id}/resume")
+def resume(request_id: uuid.UUID, caller: Caller = Depends(require("rights:admin", "rights:write"))):
+    """The requester answered: the paused time is added to the deadline."""
+    tid = caller.tenant_id
+    with db.tx(tid, caller.actor) as cur:
+        r = _open_request(cur, request_id)
+        if not r["paused_at"]:
+            raise Problem(409, "not_paused")
+        r = cur.execute("""UPDATE rights.requests SET due_at = due_at + (now() - paused_at), status=paused_status,
+                                  paused_at=NULL, paused_status=NULL WHERE request_id=%s RETURNING *""",
+                        (request_id,)).fetchone()
+        _schedule_sla(cur, tid, r)
+        cur.execute("INSERT INTO rights.sla_events (tenant_id, request_id, event) VALUES (%s,%s,'clock_resumed')",
+                    (tid, request_id))
+        audit.record(cur, tid, actor_type="user", actor_id=caller.actor, action="rights.request.resume",
+                     resource=f"rights_request:{r['reference_no']}", details={"due_at": r["due_at"].isoformat()})
+        return _view(cur, request_id)
+
+
 def fire_sla(cur: Cursor, tid, request_id, mark: str) -> None:
-    r = cur.execute("SELECT closed_at FROM rights.requests WHERE request_id=%s", (request_id,)).fetchone()
-    if not r or r["closed_at"]:
+    r = cur.execute("SELECT closed_at, paused_at FROM rights.requests WHERE request_id=%s", (request_id,)).fetchone()
+    if not r or r["closed_at"] or r["paused_at"]:
         return
     cur.execute("INSERT INTO rights.sla_events (tenant_id, request_id, event) VALUES (%s,%s,%s)", (tid, request_id, mark))
     if mark == "breached":

@@ -1,0 +1,40 @@
+{
+  "code": "ccpa",
+  "name": "California Consumer Privacy Act, as amended by the CPRA, and CPPA regulations",
+  "jurisdiction": "US-CA",
+  "reviewed": "2026-12-17",
+  "regulator": "California Privacy Protection Agency or the California Attorney General",
+  "sources": [
+    "https://cppa.ca.gov/regulations/pdf/cppa_regs.pdf",
+    "https://cppa.ca.gov/regulations/pdf/ccpa_statute_eff_20260101.pdf",
+    "Cal. Civ. Code 1798.82 as amended by SB 446 (in force 1 January 2026)"
+  ],
+  "lawful_bases": ["consent", "notice", "contract", "legal_obligation"],
+  "child_age": 16,
+  "child_age_note": "Sale or sharing of data of consumers under 16 needs opt-in: from the consumer at 13 to 15, from a parent under 13 (Civ. Code 1798.120(c)).",
+  "honours_gpc": true,
+  "rights": {
+    "access":          {"label": "Right to know", "ref": "Civ. Code 1798.110, Regs 7021", "deadline": {"days": 45}, "extension": {"days": 45}, "ack": {"business_days": 10}},
+    "portability":     {"label": "Right to know (portable copy)", "ref": "Civ. Code 1798.130(a)(2)(B)", "deadline": {"days": 45}, "extension": {"days": 45}, "ack": {"business_days": 10}},
+    "erasure":         {"label": "Right to delete", "ref": "Civ. Code 1798.105, Regs 7021", "deadline": {"days": 45}, "extension": {"days": 45}, "ack": {"business_days": 10}},
+    "correction":      {"label": "Right to correct", "ref": "Civ. Code 1798.106, Regs 7021", "deadline": {"days": 45}, "extension": {"days": 45}, "ack": {"business_days": 10}},
+    "opt_out":         {"label": "Do not sell or share my personal information", "ref": "Civ. Code 1798.120, Regs 7026(f)", "deadline": {"business_days": 15}, "no_verification": true},
+    "limit_sensitive": {"label": "Limit the use of my sensitive personal information", "ref": "Civ. Code 1798.121, Regs 7027", "deadline": {"business_days": 15}, "no_verification": true}
+  },
+  "breach": [
+    {"recipient": "principals", "label": "Notify affected California residents", "ref": "Civ. Code 1798.82(a)",
+     "due": {"days": 30, "from": "aware_at"}, "condition": "unencrypted_or_key_exposed"},
+    {"recipient": "attorney_general", "label": "Send a sample notice to the Attorney General when over 500 California residents are notified",
+     "ref": "Civ. Code 1798.82", "due": {"days": 15, "from": "principals_notified"}, "condition": "over_500_residents"}
+  ],
+  "notice_elements": [
+    {"id": "categories", "text": "Categories of personal information and sensitive personal information collected", "ref": "Regs 7012"},
+    {"id": "purposes", "text": "Purposes for collecting and using each category", "ref": "Regs 7012"},
+    {"id": "sold_shared", "text": "Whether each category is sold or shared", "ref": "Regs 7012"},
+    {"id": "retention", "text": "How long each category is kept", "ref": "Civ. Code 1798.100(a)(3)"},
+    {"id": "do_not_sell_link", "text": "A 'Do Not Sell or Share My Personal Information' link, or an alternative opt-out link", "ref": "Regs 7013, 7015"},
+    {"id": "limit_link", "text": "A 'Limit the Use of My Sensitive Personal Information' link, where it applies", "ref": "Regs 7014"},
+    {"id": "gpc", "text": "That opt-out preference signals such as Global Privacy Control are honoured", "ref": "Regs 7025"},
+    {"id": "privacy_policy", "text": "A link to the privacy policy", "ref": "Regs 7011"}
+  ]
+}

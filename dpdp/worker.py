@@ -38,6 +38,8 @@ def run_timers(tid, now: datetime) -> int:
                         rights.fire_sla(cur, tid, ref, t["payload"].get("mark", "breached"))
                     elif kind == "breach.reminder":
                         breach.fire_reminder(cur, tid, ref, int(t["payload"].get("hours_left", 0)))
+                    elif kind == "breach.duty":
+                        breach.fire_duty(cur, tid, ref, int(t["payload"].get("hours_left", 0)))
                     elif kind == "majority.lapse":
                         _lapse_guardian_consents(cur, tid, t["payload"]["principal_token"])
                     elif kind == "sdf.audit":

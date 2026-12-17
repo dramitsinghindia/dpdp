@@ -51,8 +51,8 @@ export const fmt = (d?: string | null) => (d ? new Date(d).toLocaleString("en-IN
 export const fmtDate = (d?: string | null) => (d ? new Date(d).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "—");
 
 export function Badge({ v, label }: { v: string | null | undefined; label?: string }) {
-  const good = ["granted", "fulfilled", "completed", "sent", "approved", "active", "verified", "report_filed", "closed", "done", "valid", "passed"];
-  const warn = ["pending", "in_progress", "awaiting_processor", "triage", "contained", "draft", "running", "awaiting_notice", "on_hold", "onboarding", "partially_fulfilled", "partially_completed", "intimated", "expiring", "drill", "open", "evidence_ready"];
+  const good = ["granted", "fulfilled", "completed", "sent", "approved", "active", "verified", "report_filed", "closed", "done", "valid", "passed", "not_required"];
+  const warn = ["pending", "in_progress", "awaiting_processor", "triage", "contained", "draft", "running", "awaiting_notice", "on_hold", "onboarding", "partially_fulfilled", "partially_completed", "intimated", "expiring", "drill", "open", "evidence_ready", "awaiting_requester"];
   const cls = v && good.includes(v) ? "good" : v && warn.includes(v) ? "warn" : v ? "bad" : "";
   return <span className={`badge ${cls}`}>{label ?? v ?? "none"}</span>;
 }

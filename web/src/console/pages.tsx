@@ -52,13 +52,14 @@ export function Requests() {
       <h2>Rights requests and grievances</h2>
       <div className="row card">
         <select style={{ width: 220 }} value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All statuses</option>{["received", "in_progress", "awaiting_processor", "on_hold_legal", "fulfilled", "partially_fulfilled", "rejected"].map((s) => <option key={s}>{s}</option>)}
+          <option value="">All statuses</option>{["received", "in_progress", "awaiting_processor", "awaiting_requester", "on_hold_legal", "fulfilled", "partially_fulfilled", "rejected"].map((s) => <option key={s}>{s}</option>)}
         </select>
         <label className="row" style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto" }} checked={overdue} onChange={(e) => setOverdue(e.target.checked)} /> Past due only</label>
       </div>
       <Err msg={r.error} />
       <div className="card"><Table rows={r.data} cols={[
         ["Reference", (x: any) => <Link to={`/console/requests/${x.request_id}`}>{x.reference_no}</Link>], ["Type", (x: any) => x.type],
+        ["Law", (x: any) => <span className="mono">{x.regime}</span>],
         ["Status", (x: any) => <Badge v={x.status} />], ["Received", (x: any) => fmtDate(x.received_at)],
         ["Due", (x: any) => <span style={{ color: new Date(x.due_at) < new Date() ? "var(--bad)" : undefined }}>{fmtDate(x.due_at)}</span>],
         ["Escalation", (x: any) => (x.escalation_level ? <Badge v={`level ${x.escalation_level}`} /> : "—")]]} /></div>
@@ -84,7 +85,10 @@ export function RequestDetail() {
       <h2>{x.reference_no} · {x.type}</h2>
       <Err msg={a.error} />
       <div className="card">
-        <p><Badge v={x.status} /> received {fmt(x.received_at)}, due {fmt(x.due_at)} · channel {x.channel} · acting as {x.acting_as}</p>
+        <p><Badge v={x.status} /> received {fmt(x.received_at)}, due {fmt(x.due_at)} · law <span className="mono">{x.regime}</span> · channel {x.channel} · acting as {x.acting_as}</p>
+        {x.ack_due_at && <p className="muted">Acknowledgement due {fmt(x.ack_due_at)} (sent automatically when the request arrived).</p>}
+        {x.extended_at && <p className="muted">Deadline extended on {fmt(x.extended_at)}: {x.extension_reason}</p>}
+        {x.paused_at && <p className="muted">Clock paused since {fmt(x.paused_at)} while waiting for the requester.</p>}
         {Object.keys(x.details).length > 0 && <pre>{JSON.stringify(x.details, null, 2)}</pre>}
         {x.type === "access" && <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-access.json`, JSON.stringify(await api.get(`/v1/rights/requests/${id}/access-report`), null, 2)))}>Download access report</button>}
       </div>
@@ -106,6 +110,9 @@ export function RequestDetail() {
           {["fulfilled", "partially_fulfilled", "rejected"].map((s) => <button key={s} disabled={a.busy || !summary} className={s === "rejected" ? "danger" : ""}
             onClick={() => a.run(() => api.post(`/v1/rights/requests/${id}/close`, { status: s, summary })).then(r.reload)}>{s.replace("_", " ")}</button>)}
           <button className="secondary" disabled={a.busy} onClick={() => a.run(() => api.post(`/v1/rights/requests/${id}/escalate`)).then(r.reload)}>Escalate to DPO</button>
+          {x.regime !== "dpdp" && !x.extended_at && !x.paused_at && <button className="secondary" disabled={a.busy} onClick={() => { const reason = prompt("Reason for the extension (sent to the requester)"); if (reason) a.run(() => api.post(`/v1/rights/requests/${id}/extend`, { reason })).then(r.reload); }}>Extend deadline</button>}
+          {x.regime === "uk_gdpr" && !x.paused_at && <button className="secondary" disabled={a.busy} onClick={() => { const what = prompt("What do you need from the requester?"); if (what) a.run(() => api.post(`/v1/rights/requests/${id}/await-requester`, { what })).then(r.reload); }}>Pause clock: need info</button>}
+          {x.paused_at && <button className="secondary" disabled={a.busy} onClick={() => a.run(() => api.post(`/v1/rights/requests/${id}/resume`)).then(r.reload)}>Requester answered: resume</button>}
         </div>
       </div>}
     </>
@@ -180,6 +187,16 @@ export function BreachDetail() {
         <div className="stat"><div className="v">{x.affected.notified}/{x.affected.identified}</div><div className="l">Principals notified / identified</div></div>
         <div className="stat"><div className="v"><Badge v={x.status} /></div><div className="l">Status</div></div>
       </div>
+      {x.obligations?.length > 0 && <div className="card" style={{ marginTop: 16 }}>
+        <h3>Notification duties by law</h3>
+        <Table rows={x.obligations} cols={[["Law", (o: any) => <span className="mono">{o.regime}</span>], ["Duty", (o: any) => <>{o.label} <span className="muted">{o.ref}</span></>],
+          ["Due", (o: any) => o.due_at ? <span style={{ color: o.status === "open" && new Date(o.due_at) < new Date() ? "var(--bad)" : undefined }}>{fmt(o.due_at)}</span> : (o.due_rule || "").replace(/_/g, " ").replace("after:", "after ")],
+          ["When", (o: any) => (o.condition || "always").replace(/_/g, " ")], ["Status", (o: any) => <Badge v={o.status} />],
+          ["", (o: any) => o.status === "open" && o.regime !== "dpdp" && <div className="row">
+            <button disabled={a.busy} onClick={() => { const note = prompt("What was sent, and its reference"); if (note) act(() => api.post(`/v1/breaches/${id}/obligations/${o.obligation_id}`, { status: "done", note })); }}>Done</button>
+            <button className="secondary" disabled={a.busy} onClick={() => { const note = prompt("Why it is not required (kept as evidence)"); if (note) act(() => api.post(`/v1/breaches/${id}/obligations/${o.obligation_id}`, { status: "not_required", note })); }}>Not required</button></div>]]} />
+        <p className="muted">DPDP duties are completed by sending the intimations below.</p>
+      </div>}
       <div className="card" style={{ marginTop: 16 }}>
         <h3>Intimations</h3>
         <Table rows={x.intimations} empty="No intimations drafted." cols={[["Recipient", (i: any) => i.recipient], ["Status", (i: any) => <Badge v={i.status} />],
@@ -219,7 +236,9 @@ export function ConsentPage() {
   const purposes = useLoad(() => api.get("/v1/purposes"));
   const notices = useLoad(() => api.get("/v1/notices"));
   const a = useAction();
-  const [p, setP] = useState({ code: "", title: "", data_categories: "", lawful_basis: "consent", legitimate_use_clause: "", tags: "", is_essential: false });
+  const [p, setP] = useState({ code: "", title: "", data_categories: "", lawful_basis: "consent", legitimate_use_clause: "", basis_note: "", opt_out_category: "", tags: "", is_essential: false });
+  const laws = useLoad(() => api.get("/v1/admin/regimes"));
+  const multi = (laws.data?.regimes || ["dpdp"]).some((c: string) => c !== "dpdp");
   return (
     <>
       <h2>Consent and notices</h2>
@@ -227,15 +246,19 @@ export function ConsentPage() {
       <div className="card">
         <h3>Purposes</h3>
         <Table rows={purposes.data} cols={[["Code", (x: any) => <span className="mono">{x.code}</span>], ["Title", (x: any) => x.title],
-          ["Basis", (x: any) => x.lawful_basis === "consent" ? "consent" : `legitimate use (${x.legitimate_use_clause})`],
+          ["Basis", (x: any) => x.lawful_basis === "consent" ? "consent" : x.lawful_basis === "legitimate_use" ? `legitimate use (${x.legitimate_use_clause})` : `${x.lawful_basis.replace(/_/g, " ")}${x.basis_note ? ` (${x.basis_note})` : ""}${x.opt_out_category ? ` · ${x.opt_out_category}` : ""}`],
           ["Data", (x: any) => x.data_categories.join(", ")], ["Tags", (x: any) => x.tags.join(", ") || "—"], ["Essential", (x: any) => (x.is_essential ? "yes" : "")]]} />
         <h3>Add purpose</h3>
         <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/purposes", { ...p, data_categories: p.data_categories.split(",").map((s) => s.trim()).filter(Boolean),
-          tags: p.tags.split(",").map((s) => s.trim()).filter(Boolean), legitimate_use_clause: p.legitimate_use_clause || null })).then(purposes.reload); }}>
+          tags: p.tags.split(",").map((s) => s.trim()).filter(Boolean), legitimate_use_clause: p.legitimate_use_clause || null, basis_note: p.basis_note || null, opt_out_category: p.opt_out_category || null })).then(purposes.reload); }}>
           <input placeholder="code (snake_case)" value={p.code} onChange={(e) => setP({ ...p, code: e.target.value })} style={{ flex: 1 }} required />
           <input placeholder="Title" value={p.title} onChange={(e) => setP({ ...p, title: e.target.value })} style={{ flex: 2 }} required />
           <input placeholder="data categories" value={p.data_categories} onChange={(e) => setP({ ...p, data_categories: e.target.value })} style={{ flex: 2 }} required />
-          <select value={p.lawful_basis} onChange={(e) => setP({ ...p, lawful_basis: e.target.value })} style={{ flex: 1 }}><option value="consent">consent</option><option value="legitimate_use">legitimate use</option></select>
+          <select value={p.lawful_basis} onChange={(e) => setP({ ...p, lawful_basis: e.target.value })} style={{ flex: 1 }}><option value="consent">consent</option><option value="legitimate_use">legitimate use (DPDP)</option>
+            {multi && ["contract", "legal_obligation", "vital_interests", "public_task", "legitimate_interests", "notice"].map((b) => <option key={b} value={b}>{b.replace(/_/g, " ")}</option>)}</select>
+          {multi && !["consent", "legitimate_use"].includes(p.lawful_basis) && <input placeholder="Basis detail, e.g. the interest pursued" value={p.basis_note} onChange={(e) => setP({ ...p, basis_note: e.target.value })} style={{ flex: 1 }} />}
+          {multi && <select value={p.opt_out_category} onChange={(e) => setP({ ...p, opt_out_category: e.target.value })} style={{ flex: 1 }} title="CCPA: does this purpose sell or share data, or use sensitive data?">
+            <option value="">not sold/shared</option><option value="sale">sells data (CCPA)</option><option value="share">shares for ads (CCPA)</option><option value="sensitive">sensitive data (CCPA)</option></select>}
           {p.lawful_basis === "legitimate_use" && <input placeholder="Section 7 clause" value={p.legitimate_use_clause} onChange={(e) => setP({ ...p, legitimate_use_clause: e.target.value })} style={{ flex: 1 }} />}
           <input placeholder="tags: profiling, targeted_ads" value={p.tags} onChange={(e) => setP({ ...p, tags: e.target.value })} style={{ flex: 2 }} />
           <label className="row" style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto" }} checked={p.is_essential} onChange={(e) => setP({ ...p, is_essential: e.target.checked })} /> essential</label>
@@ -442,6 +465,48 @@ export function ApiKeys() {
           <input type="number" min={1} title="Days until it expires" value={f.expires_in_days} onChange={(e) => setF({ ...f, expires_in_days: e.target.value })} style={{ width: 100 }} />
           <button disabled={a.busy}>Create</button>
         </form></div>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ laws
+export function Laws() {
+  const cur = useLoad(() => api.get("/v1/admin/regimes"));
+  const all = useLoad(() => api.get("/v1/regimes"));
+  const [open, setOpen] = useState<string | null>(null);
+  const pack = useLoad(() => (open ? api.get(`/v1/regimes/${open}`) : Promise.resolve(null)), [open]);
+  const a = useAction();
+  const enabled: string[] = cur.data?.regimes || [];
+  const toggle = (code: string) => {
+    const next = enabled.includes(code) ? enabled.filter((c) => c !== code) : [...enabled, code];
+    if (next.length) a.run(() => api.put("/v1/admin/regimes", { regimes: next })).then(cur.reload);
+  };
+  const makeDefault = (code: string) => a.run(() => api.put("/v1/admin/regimes", { regimes: [code, ...enabled.filter((c) => c !== code)] })).then(cur.reload);
+  const dur = (d: any) => !d ? "—" : d.setting ? "configured (DPDP_DSAR_SLA_DAYS)" + (d.cap_days ? `, max ${d.cap_days} days` : "")
+    : d.months ? `${d.months} month${d.months > 1 ? "s" : ""}` : d.business_days ? `${d.business_days} business days` : d.days ? `${d.days} days` : d.hours ? `${d.hours} hours` : (d.rule || "").replace(/_/g, " ");
+  return (
+    <>
+      <h2>Laws that apply</h2>
+      <p className="muted">Each law is a rule pack: rights and deadlines, legal bases, breach duties and notice checklists. The first enabled law is the default for new requests. Packs show when they were last checked against official sources; have counsel confirm them for your organisation.</p>
+      <Err msg={a.error || cur.error || all.error} />
+      <div className="card"><Table rows={all.data} cols={[
+        ["On", (p: any) => <input type="checkbox" style={{ width: "auto" }} checked={enabled.includes(p.code)} disabled={a.busy} onChange={() => toggle(p.code)} />],
+        ["Law", (p: any) => <a href="#" onClick={(e) => { e.preventDefault(); setOpen(p.code); }}>{p.name}</a>], ["Where", (p: any) => p.jurisdiction],
+        ["Checked", (p: any) => p.reviewed],
+        ["", (p: any) => enabled[0] === p.code ? <Badge v="active" label="default" /> : enabled.includes(p.code) && <button className="secondary" disabled={a.busy} onClick={() => makeDefault(p.code)}>Make default</button>]]} /></div>
+      {pack.data && <div className="card">
+        <h3>{pack.data.name}</h3>
+        <p className="muted">Regulator: {pack.data.regulator}. Legal bases: {pack.data.lawful_bases.join(", ")}.{pack.data.honours_gpc ? " Honours Global Privacy Control." : ""}{pack.data.pause_for_clarification ? " The clock can pause while waiting for information." : ""}</p>
+        {pack.data.child_age_note && <p className="muted">{pack.data.child_age_note}</p>}
+        <h3>Rights and deadlines</h3>
+        <Table rows={Object.entries(pack.data.rights).map(([k, v]: any) => ({ k, ...v }))} cols={[["Right", (r: any) => r.label], ["Reference", (r: any) => r.ref],
+          ["Deadline", (r: any) => dur(r.deadline)], ["Extension", (r: any) => (r.extension ? `+${dur(r.extension)}` : "—")], ["Acknowledge within", (r: any) => dur(r.ack)]]} />
+        <h3>Breach duties</h3>
+        <Table rows={pack.data.breach} cols={[["Duty", (b: any) => b.label], ["Reference", (b: any) => b.ref], ["Due", (b: any) => dur(b.due) + (b.due.from && b.due.from !== "aware_at" ? ` after ${b.due.from.replace(/_/g, " ")}` : "")]]} />
+        <h3>Notice checklist</h3>
+        <ul>{pack.data.notice_elements.map((n: any) => <li key={n.id}>{n.text} <span className="muted">({n.ref})</span></li>)}</ul>
+        <p className="muted">Sources: {pack.data.sources.map((s: string, i: number) => s.startsWith("http") ? <a key={i} href={s} target="_blank" rel="noreferrer">{s} </a> : <span key={i}>{s}. </span>)}</p>
+      </div>}
     </>
   );
 }

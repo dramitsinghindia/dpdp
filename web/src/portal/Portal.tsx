@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { Badge, Err, Field, fmtDate, useAction, useLoad } from "../ui";
@@ -89,16 +89,42 @@ function Dashboard({ slug, token, onExpired, t, lang }: { slug: string; token: s
           <ul>{d.legitimate_uses.map((l: any) => <li key={l.purpose}>{l.title} <span className="muted">({l.legitimate_use_clause})</span></li>)}</ul>
         </>}
       </div>
-      <Requests slug={slug} token={token} requests={d.requests} reload={me.reload} t={t} />
+      {d.other_bases?.length > 0 && <div className="card"><h3>{t("other_bases")}</h3>
+        <ul>{d.other_bases.map((o: any) => <li key={o.purpose}>{o.title} <span className="muted">({o.lawful_basis.replace(/_/g, " ")}{o.basis_note ? `: ${o.basis_note}` : ""})</span></li>)}</ul></div>}
+      {d.privacy_choices?.available && <Choices slug={slug} token={token} c={d.privacy_choices} reload={me.reload} t={t} />}
+      <Requests slug={slug} token={token} requests={d.requests} rights={d.rights} reload={me.reload} t={t} />
       <Guardian slug={slug} token={token} children={d.children} t={t} />
-      <p className="muted">{t("dpo")} {d.dpo_contact?.name} · {d.dpo_contact?.email} · {d.dpo_contact?.phone}. {t("board")}</p>
+      <p className="muted">{t("dpo")} {d.dpo_contact?.name} · {d.dpo_contact?.email} · {d.dpo_contact?.phone}. {d.regulator ? t("complain_to", { r: d.regulator }) : t("board")}</p>
     </>
   );
 }
 
 const TYPES = ["access", "correction", "updating", "completion", "erasure", "nomination", "grievance"] as const;
 
-function Requests({ slug, token, requests, reload, t }: { slug: string; token: string; requests: any[]; reload: () => void; t: T }) {
+function Choices({ slug, token, c, reload, t }: { slug: string; token: string; c: any; reload: () => void; t: T }) {
+  const a = useAction();
+  const gpc = (navigator as any).globalPrivacyControl === true;
+  const set = (kind: string, opted_out: boolean, viaGpc = false) =>
+    a.run(() => api.post(`/v1/portal/${slug}/me/privacy-choices`, { kind, opted_out, gpc: viaGpc }, token)).then(reload);
+  useEffect(() => { if (gpc && !c.sale_share) set("sale_share", true, true); }, [gpc, c.sale_share]); // eslint-disable-line react-hooks/exhaustive-deps
+  const row = (kind: "sale_share" | "sensitive", label: string) => (
+    <div className="purpose" key={kind}>
+      <div><strong>{label}</strong><div>{c[kind] ? <Badge v="granted" label={t("opted_out")} /> : null}</div></div>
+      <div>{c[kind] ? (!(gpc && kind === "sale_share") && <button className="secondary" disabled={a.busy} onClick={() => set(kind, false)}>{t("opt_back_in")}</button>)
+                    : <button disabled={a.busy} onClick={() => set(kind, true)}>{t("opt_out")}</button>}</div>
+    </div>);
+  return (
+    <div className="card">
+      <h3>{t("privacy_choices")}</h3>
+      <Err msg={a.error} />
+      {gpc && <p className="muted">{t("gpc_seen")}</p>}
+      {row("sale_share", t("dns"))}
+      {row("sensitive", t("limit_sensitive"))}
+    </div>
+  );
+}
+
+function Requests({ slug, token, requests, rights, reload, t }: { slug: string; token: string; requests: any[]; rights?: { type: string; label: string }[]; reload: () => void; t: T }) {
   const [type, setType] = useState("access");
   const [text, setText] = useState("");
   const [nominee, setNominee] = useState({ name: "", mobile: "" });
@@ -114,12 +140,12 @@ function Requests({ slug, token, requests, reload, t }: { slug: string; token: s
       <h3>{t("your_requests")}</h3>
       {requests.length ? (
         <table><thead><tr><th>{t("reference")}</th><th>{t("type")}</th><th>{t("status")}</th><th>{t("due_by")}</th></tr></thead>
-          <tbody>{requests.map((r) => <tr key={r.request_id}><td className="mono">{r.reference_no}</td><td>{t(`t_${r.type}` as any)}</td><td><Badge v={r.status} /></td><td>{fmtDate(r.due_at)}</td></tr>)}</tbody></table>
+          <tbody>{requests.map((r) => <tr key={r.request_id}><td className="mono">{r.reference_no}</td><td>{rights?.find((x) => x.type === r.type)?.label ?? t(`t_${r.type}` as any)}</td><td><Badge v={r.status} /></td><td>{fmtDate(r.due_at)}</td></tr>)}</tbody></table>
       ) : <p className="muted">{t("no_requests")}</p>}
       <h3>{t("make_request")}</h3>
       <Err msg={a.error} />
       <form onSubmit={submit}>
-        <Field label={t("what_need")}><select value={type} onChange={(e) => setType(e.target.value)}>{TYPES.map((v) => <option key={v} value={v}>{t(`t_${v}`)}</option>)}</select></Field>
+        <Field label={t("what_need")}><select value={type} onChange={(e) => setType(e.target.value)}>{rights ? rights.map((r) => <option key={r.type} value={r.type}>{r.label}</option>) : TYPES.map((v) => <option key={v} value={v}>{t(`t_${v}`)}</option>)}</select></Field>
         {type === "nomination" ? (<>
           <Field label={t("nominee_name")}><input value={nominee.name} onChange={(e) => setNominee({ ...nominee, name: e.target.value })} required /></Field>
           <Field label={t("nominee_mobile")}><input value={nominee.mobile} onChange={(e) => setNominee({ ...nominee, mobile: e.target.value })} required /></Field>

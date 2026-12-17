@@ -1,0 +1,44 @@
+{
+  "code": "gdpr",
+  "name": "EU General Data Protection Regulation (Regulation (EU) 2016/679)",
+  "jurisdiction": "EU/EEA",
+  "reviewed": "2026-12-17",
+  "regulator": "lead supervisory authority",
+  "sources": [
+    "https://eur-lex.europa.eu/eli/reg/2016/679/oj",
+    "Article 12(3) one month, extendable by two further months; Articles 33 and 34 breach notification"
+  ],
+  "lawful_bases": ["consent", "contract", "legal_obligation", "vital_interests", "public_task", "legitimate_interests"],
+  "basis_note_required": ["legitimate_interests", "legal_obligation", "public_task"],
+  "child_age": 16,
+  "child_age_note": "Article 8: 16 unless the Member State set 13, 14 or 15.",
+  "rights": {
+    "access":      {"label": "Right of access", "ref": "Art. 15", "deadline": {"months": 1}, "extension": {"months": 2}},
+    "correction":  {"label": "Right to rectification", "ref": "Art. 16", "deadline": {"months": 1}, "extension": {"months": 2}},
+    "completion":  {"label": "Right to have incomplete data completed", "ref": "Art. 16", "deadline": {"months": 1}, "extension": {"months": 2}},
+    "erasure":     {"label": "Right to erasure", "ref": "Art. 17", "deadline": {"months": 1}, "extension": {"months": 2}},
+    "restriction": {"label": "Right to restriction of processing", "ref": "Art. 18", "deadline": {"months": 1}, "extension": {"months": 2}},
+    "portability": {"label": "Right to data portability", "ref": "Art. 20", "deadline": {"months": 1}, "extension": {"months": 2}},
+    "objection":   {"label": "Right to object", "ref": "Art. 21", "deadline": {"months": 1}, "extension": {"months": 2}},
+    "grievance":   {"label": "Complaint to the controller", "ref": "Art. 12, 77", "deadline": {"months": 1}, "extension": {"months": 2}}
+  },
+  "breach": [
+    {"recipient": "regulator", "label": "Notify the supervisory authority, unless the breach is unlikely to result in a risk",
+     "ref": "Art. 33(1)", "due": {"hours": 72}},
+    {"recipient": "principals", "label": "Tell data subjects without undue delay when the risk is high", "ref": "Art. 34",
+     "due": {"rule": "without_undue_delay"}, "condition": "high_risk"}
+  ],
+  "notice_elements": [
+    {"id": "controller", "text": "Identity and contact details of the controller and its representative", "ref": "Art. 13(1)(a)"},
+    {"id": "dpo", "text": "Contact details of the DPO, where there is one", "ref": "Art. 13(1)(b)"},
+    {"id": "purpose_basis", "text": "Purposes and the legal basis for each", "ref": "Art. 13(1)(c)"},
+    {"id": "legitimate_interests", "text": "The legitimate interests pursued, where that is the basis", "ref": "Art. 13(1)(d)"},
+    {"id": "recipients", "text": "Recipients or categories of recipients", "ref": "Art. 13(1)(e)"},
+    {"id": "transfers", "text": "Transfers to third countries and the safeguards used", "ref": "Art. 13(1)(f)"},
+    {"id": "retention", "text": "How long the data is kept, or the criteria", "ref": "Art. 13(2)(a)"},
+    {"id": "rights", "text": "The rights of access, rectification, erasure, restriction, objection and portability", "ref": "Art. 13(2)(b)"},
+    {"id": "withdraw", "text": "The right to withdraw consent at any time", "ref": "Art. 13(2)(c)"},
+    {"id": "complaint", "text": "The right to complain to a supervisory authority", "ref": "Art. 13(2)(d)"},
+    {"id": "automated", "text": "Any automated decision-making, including profiling, and its logic", "ref": "Art. 13(2)(f)"}
+  ]
+}

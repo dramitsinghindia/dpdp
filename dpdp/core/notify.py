@@ -36,7 +36,22 @@ TEMPLATES: dict[str, dict[str, dict[str, str]]] = {
     "dsar_closed": {
         "en-IN": {"subject": "Your request {reference_no} is complete",
                   "body": "Outcome: {status}. {summary} If you are not satisfied you may complain to the "
-                          "Data Protection Board of India."},
+                          "{regulator}."},
+    },
+    "dsar_extended": {
+        "en-IN": {"subject": "We need more time for your request {reference_no}",
+                  "body": "The law lets us extend the deadline for your request when it is complex or one of several. "
+                          "Reason: {reason}. We will respond by {due_at}. If you are not satisfied you may complain to the "
+                          "{regulator}."},
+    },
+    "dsar_awaiting_info": {
+        "en-IN": {"subject": "We need something from you for request {reference_no}",
+                  "body": "To deal with your request we need: {what}. The time limit is paused until we receive it."},
+    },
+    "opt_out_confirmed": {
+        "en-IN": {"subject": "Your privacy choice is recorded",
+                  "body": "We have recorded your request: {choice}. It takes effect now in our own systems; we will tell "
+                          "the businesses we share data with by {comply_by}."},
     },
 }
 
