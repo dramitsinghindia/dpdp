@@ -35,7 +35,7 @@ In production, use Vault or an HSM instead (see [Configuration](../configuration
 
 ```bash
 helm install dpdp deploy/helm/dpdp-platform -n dpdp --create-namespace \
-  --set image.repository=<your-registry>/dpdp-platform --set image.tag=1.3.0 \
+  --set image.repository=<your-registry>/dpdp-platform --set image.tag=1.4.0 \
   --set existingSecret=dpdp-secrets --set ingress.host=privacy.example.in
 ```
 

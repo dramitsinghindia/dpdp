@@ -256,3 +256,19 @@ def test_demo_seed_runs_clean(client):
     dash = client.get("/v1/dashboard", headers=h).json()
     assert dash["consent"]["principals"] >= 33
     assert len(client.get("/v1/rights/requests", headers=h).json()) >= 4
+
+
+def test_demo_seed_all_laws(client):
+    """--all-laws adds data for every pack, and the compliance overview has something to say about each."""
+    import seed_demo
+    from conftest import _tenant
+    _, key = _tenant("demoall")
+    api = seed_demo.Client("", key, http=client)
+    out = seed_demo.seed_all_laws(api, seed_demo.seed(api, customers=35))
+    assert {"cert_in", "it_act_70", "gdpr", "dpdp"} <= set(out["obligations"])
+    o = api.get("/v1/compliance/overview")
+    assert {law["regime"] for law in o["laws"]} == {"dpdp", "gdpr", "ccpa", "cert_in", "it_act_70"}
+    s70 = next(law for law in o["laws"] if law["regime"] == "it_act_70")
+    assert any(c["id"] == "role_financial_advisor" for c in s70["failing"])
+    assert api.get("/v1/privacy/opt-outs", principal_ref="cust_1023")["opted_out"][0]["source"] == "gpc"
+    assert any(u["kind"] == "breach_duty" for u in o["upcoming"] + o["overdue"])

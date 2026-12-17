@@ -10,7 +10,7 @@ Each organisation (Data Fiduciary) is a tenant. `scripts/bootstrap.py` creates o
 python scripts/seed_demo.py --platform http://localhost:8000 --api-key <admin key> --customers 40
 ```
 
-This fills a new, empty tenant with notices, purposes, consents and withdrawals, rights requests, minors waiting for a guardian, processors, a legal hold, an algorithm with fairness tests, a DPIA and a breach drill. The script refuses a tenant that already has purposes.
+This fills a new, empty tenant with notices, purposes, consents and withdrawals, rights requests, minors waiting for a guardian, processors, a legal hold, an algorithm with fairness tests, a DPIA and a breach drill. The script refuses a tenant that already has purposes. Add `--all-laws` to also turn on GDPR, CCPA, CERT-In and IT Act section 70 with sample data for each, so the compliance overview shows a score and gaps for every law.
 
 ## 3. Choose the laws that apply
 

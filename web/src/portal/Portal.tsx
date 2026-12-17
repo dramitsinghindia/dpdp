@@ -173,8 +173,8 @@ function Guardian({ slug, token, children, t }: { slug: string; token: string; c
       <p className="muted">{t("guardian_note")}</p>
       <Err msg={a.error} />
       <form onSubmit={start} className="row">
-        <input style={{ flex: 2 }} placeholder={t("child_id")} value={childRef} onChange={(e) => setChildRef(e.target.value)} required />
-        <select style={{ flex: 1 }} value={method} onChange={(e) => setMethod(e.target.value)}><option value="digilocker">DigiLocker</option><option value="mock">{t("test_verifier")}</option></select>
+        <input aria-label={t("child_id")} style={{ flex: 2 }} placeholder={t("child_id")} value={childRef} onChange={(e) => setChildRef(e.target.value)} required />
+        <select aria-label={t("verify_me")} style={{ flex: 1 }} value={method} onChange={(e) => setMethod(e.target.value)}><option value="digilocker">DigiLocker</option><option value="mock">{t("test_verifier")}</option></select>
         <button disabled={a.busy}>{t("verify_me")}</button>
       </form>
     </div>

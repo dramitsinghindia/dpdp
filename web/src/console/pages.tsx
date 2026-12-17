@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, qs } from "../api";
 import { Badge, Err, Field, Table, download, fmt, fmtDate, useAction, useLoad } from "../ui";
 
@@ -51,7 +51,7 @@ export function Requests() {
     <>
       <h2>Rights requests and grievances</h2>
       <div className="row card">
-        <select style={{ width: 220 }} value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select aria-label="Filter by status" style={{ width: 220 }} value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">All statuses</option>{["received", "in_progress", "awaiting_processor", "awaiting_requester", "on_hold_legal", "fulfilled", "partially_fulfilled", "rejected"].map((s) => <option key={s}>{s}</option>)}
         </select>
         <label className="row" style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto" }} checked={overdue} onChange={(e) => setOverdue(e.target.checked)} /> Past due only</label>
@@ -121,6 +121,7 @@ export function RequestDetail() {
 
 // ------------------------------------------------------------------ breaches
 export function Breaches() {
+  const nav = useNavigate();
   const list = useLoad(() => api.get("/v1/breaches"));
   const a = useAction();
   const now = new Date().toISOString().slice(0, 16);
@@ -131,7 +132,7 @@ export function Breaches() {
   const create = (e: React.FormEvent) => { e.preventDefault(); a.run(() => api.post("/v1/breaches", { ...f, detected_at: new Date(f.detected_at).toISOString(), aware_at: new Date(f.aware_at).toISOString(),
     data_categories: f.data_categories.split(",").map((s) => s.trim()).filter(Boolean), affected_principals_est: f.affected_principals_est ? Number(f.affected_principals_est) : null,
     data_encrypted: f.data_encrypted === "true", cyber_category: f.cyber_category || null,
-    protected_systems: f.protected_systems ? [f.protected_systems] : [] })).then(list.reload); };
+    protected_systems: f.protected_systems ? [f.protected_systems] : [] })).then((r: any) => r && nav(`/console/breaches/${r.incident_id}`)); };
   return (
     <>
       <h2>Personal data breaches</h2>
@@ -262,16 +263,16 @@ export function ConsentPage() {
         <h3>Add purpose</h3>
         <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/purposes", { ...p, data_categories: p.data_categories.split(",").map((s) => s.trim()).filter(Boolean),
           tags: p.tags.split(",").map((s) => s.trim()).filter(Boolean), legitimate_use_clause: p.legitimate_use_clause || null, basis_note: p.basis_note || null, opt_out_category: p.opt_out_category || null })).then(purposes.reload); }}>
-          <input placeholder="code (snake_case)" value={p.code} onChange={(e) => setP({ ...p, code: e.target.value })} style={{ flex: 1 }} required />
-          <input placeholder="Title" value={p.title} onChange={(e) => setP({ ...p, title: e.target.value })} style={{ flex: 2 }} required />
-          <input placeholder="data categories" value={p.data_categories} onChange={(e) => setP({ ...p, data_categories: e.target.value })} style={{ flex: 2 }} required />
-          <select value={p.lawful_basis} onChange={(e) => setP({ ...p, lawful_basis: e.target.value })} style={{ flex: 1 }}><option value="consent">consent</option><option value="legitimate_use">legitimate use (DPDP)</option>
+          <input aria-label="code (snake_case)" placeholder="code (snake_case)" value={p.code} onChange={(e) => setP({ ...p, code: e.target.value })} style={{ flex: 1 }} required />
+          <input aria-label="Title" placeholder="Title" value={p.title} onChange={(e) => setP({ ...p, title: e.target.value })} style={{ flex: 2 }} required />
+          <input aria-label="data categories" placeholder="data categories" value={p.data_categories} onChange={(e) => setP({ ...p, data_categories: e.target.value })} style={{ flex: 2 }} required />
+          <select aria-label="Lawful basis" value={p.lawful_basis} onChange={(e) => setP({ ...p, lawful_basis: e.target.value })} style={{ flex: 1 }}><option value="consent">consent</option><option value="legitimate_use">legitimate use (DPDP)</option>
             {multi && ["contract", "legal_obligation", "vital_interests", "public_task", "legitimate_interests", "notice"].map((b) => <option key={b} value={b}>{b.replace(/_/g, " ")}</option>)}</select>
-          {multi && !["consent", "legitimate_use"].includes(p.lawful_basis) && <input placeholder="Basis detail, e.g. the interest pursued" value={p.basis_note} onChange={(e) => setP({ ...p, basis_note: e.target.value })} style={{ flex: 1 }} />}
-          {multi && <select value={p.opt_out_category} onChange={(e) => setP({ ...p, opt_out_category: e.target.value })} style={{ flex: 1 }} title="CCPA: does this purpose sell or share data, or use sensitive data?">
+          {multi && !["consent", "legitimate_use"].includes(p.lawful_basis) && <input aria-label="Basis detail, e.g. the interest pursued" placeholder="Basis detail, e.g. the interest pursued" value={p.basis_note} onChange={(e) => setP({ ...p, basis_note: e.target.value })} style={{ flex: 1 }} />}
+          {multi && <select aria-label="CCPA opt-out category" value={p.opt_out_category} onChange={(e) => setP({ ...p, opt_out_category: e.target.value })} style={{ flex: 1 }} title="CCPA: does this purpose sell or share data, or use sensitive data?">
             <option value="">not sold/shared</option><option value="sale">sells data (CCPA)</option><option value="share">shares for ads (CCPA)</option><option value="sensitive">sensitive data (CCPA)</option></select>}
-          {p.lawful_basis === "legitimate_use" && <input placeholder="Section 7 clause" value={p.legitimate_use_clause} onChange={(e) => setP({ ...p, legitimate_use_clause: e.target.value })} style={{ flex: 1 }} />}
-          <input placeholder="tags: profiling, targeted_ads" value={p.tags} onChange={(e) => setP({ ...p, tags: e.target.value })} style={{ flex: 2 }} />
+          {p.lawful_basis === "legitimate_use" && <input aria-label="Section 7 clause" placeholder="Section 7 clause" value={p.legitimate_use_clause} onChange={(e) => setP({ ...p, legitimate_use_clause: e.target.value })} style={{ flex: 1 }} />}
+          <input aria-label="tags: profiling, targeted_ads" placeholder="tags: profiling, targeted_ads" value={p.tags} onChange={(e) => setP({ ...p, tags: e.target.value })} style={{ flex: 2 }} />
           <label className="row" style={{ margin: 0 }}><input type="checkbox" style={{ width: "auto" }} checked={p.is_essential} onChange={(e) => setP({ ...p, is_essential: e.target.checked })} /> essential</label>
           <button disabled={a.busy}>Add</button>
         </form>
@@ -306,10 +307,10 @@ export function Erasure() {
           ["Released", (x: any) => fmt(x.released_at)], ["", (x: any) => !x.released_at && <button className="secondary" onClick={() => a.run(() => api.post(`/v1/legal-holds/${x.hold_id}/release`)).then(() => { holds.reload(); c.reload(); })}>Release</button>]]} />
         <h3>Place a hold</h3>
         <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/legal-holds", { ...h, principal_ref: h.principal_ref || null, system_code: h.system_code || null })).then(holds.reload); }}>
-          <input placeholder="Reference (case no.)" value={h.reference} onChange={(e) => setH({ ...h, reference: e.target.value })} required style={{ flex: 1 }} />
-          <input placeholder="Reason" value={h.reason} onChange={(e) => setH({ ...h, reason: e.target.value })} required style={{ flex: 2 }} />
-          <input placeholder="Principal ref (optional)" value={h.principal_ref} onChange={(e) => setH({ ...h, principal_ref: e.target.value })} style={{ flex: 1 }} />
-          <input placeholder="System code (optional)" value={h.system_code} onChange={(e) => setH({ ...h, system_code: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="Reference (case no.)" placeholder="Reference (case no.)" value={h.reference} onChange={(e) => setH({ ...h, reference: e.target.value })} required style={{ flex: 1 }} />
+          <input aria-label="Reason" placeholder="Reason" value={h.reason} onChange={(e) => setH({ ...h, reason: e.target.value })} required style={{ flex: 2 }} />
+          <input aria-label="Principal ref (optional)" placeholder="Principal ref (optional)" value={h.principal_ref} onChange={(e) => setH({ ...h, principal_ref: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="System code (optional)" placeholder="System code (optional)" value={h.system_code} onChange={(e) => setH({ ...h, system_code: e.target.value })} style={{ flex: 1 }} />
           <button disabled={a.busy}>Place hold</button>
         </form>
       </div>
@@ -379,7 +380,7 @@ export function Vendors() {
       <div className="card">
         <h3>Start an attestation campaign</h3>
         <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/attestations/campaigns", { campaign: `attestation-${due}`, due_on: due })).then((r) => r && setLinks(r.links)); }}>
-          <input type="date" required value={due} onChange={(e) => setDue(e.target.value)} style={{ width: 200 }} /><button disabled={a.busy}>Create links</button>
+          <input aria-label="Attestations due on" type="date" required value={due} onChange={(e) => setDue(e.target.value)} style={{ width: 200 }} /><button disabled={a.busy}>Create links</button>
         </form>
         {links && <><p>Send each processor its single-use link:</p><Table rows={links} cols={[["Processor", (l: any) => l.processor], ["Link", (l: any) => <span className="mono">{l.url}</span>]]} /></>}
       </div>
@@ -405,7 +406,7 @@ export function AuditPage() {
         </div>
       </div>
       <div className="card">
-        <div className="row"><input placeholder="Filter by action prefix, e.g. consent. or breach." value={action} onChange={(e) => setAction(e.target.value)} style={{ maxWidth: 360 }} /></div>
+        <div className="row"><input aria-label="Filter by action prefix, e.g. consent. or breach." placeholder="Filter by action prefix, e.g. consent. or breach." value={action} onChange={(e) => setAction(e.target.value)} style={{ maxWidth: 360 }} /></div>
         <Table rows={ev.data} cols={[["#", (e: any) => e.seq], ["When", (e: any) => fmt(e.occurred_at)], ["Actor", (e: any) => <span className="mono">{e.actor_id}</span>],
           ["Action", (e: any) => e.action], ["Resource", (e: any) => <span className="mono">{e.resource}</span>], ["Outcome", (e: any) => <Badge v={e.outcome === "success" ? "done" : e.outcome} />]]} />
       </div>
@@ -442,7 +443,7 @@ export function Governance() {
       </div>
       <div className="card"><h3>Free-text personal data scanner</h3>
         <p className="muted">Paste a ticket, note or chat log to see the personal data in it and get a redacted copy. Nothing is stored.</p>
-        <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} />
+        <textarea aria-label="Text to scan" rows={4} value={text} onChange={(e) => setText(e.target.value)} />
         <div className="row" style={{ marginTop: 8 }}><button disabled={a.busy || !text} onClick={() => a.run(() => api.post("/v1/inventory/classify-text", { text, redact: true })).then(setScan)}>Scan</button></div>
         {scan && <><p>Found: {scan.types.join(", ") || "nothing"}</p><pre className="mono" style={{ whiteSpace: "pre-wrap" }}>{scan.redacted}</pre></>}
       </div>
@@ -471,9 +472,9 @@ export function ApiKeys() {
           <button className="danger" disabled={a.busy} onClick={() => confirm(`Revoke ${k.name}? Apps using it stop working.`) && a.run(() => api.post(`/v1/admin/api-clients/${k.client_id}/revoke`)).then(keys.reload)}>Revoke</button></div>]]} /></div>
       <div className="card"><h3>New key</h3>
         <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/admin/api-clients", { name: f.name, scopes: f.scopes.split(/[ ,]+/).filter(Boolean), expires_in_days: Number(f.expires_in_days) || null })).then(reveal); }}>
-          <input placeholder="Name, e.g. checkout-service" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required style={{ flex: 1 }} />
-          <input placeholder="Scopes" value={f.scopes} onChange={(e) => setF({ ...f, scopes: e.target.value })} style={{ flex: 2 }} />
-          <input type="number" min={1} title="Days until it expires" value={f.expires_in_days} onChange={(e) => setF({ ...f, expires_in_days: e.target.value })} style={{ width: 100 }} />
+          <input aria-label="Name, e.g. checkout-service" placeholder="Name, e.g. checkout-service" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required style={{ flex: 1 }} />
+          <input aria-label="Scopes" placeholder="Scopes" value={f.scopes} onChange={(e) => setF({ ...f, scopes: e.target.value })} style={{ flex: 2 }} />
+          <input aria-label="Days until it expires" type="number" min={1} title="Days until it expires" value={f.expires_in_days} onChange={(e) => setF({ ...f, expires_in_days: e.target.value })} style={{ width: 100 }} />
           <button disabled={a.busy}>Create</button>
         </form></div>
     </>
@@ -501,7 +502,7 @@ export function Laws() {
       <p className="muted">Each law is a rule pack: rights and deadlines, legal bases, breach duties and notice checklists. The first enabled law is the default for new requests. Packs show when they were last checked against official sources; have counsel confirm them for your organisation.</p>
       <Err msg={a.error || cur.error || all.error} />
       <div className="card"><Table rows={all.data} cols={[
-        ["On", (p: any) => <input type="checkbox" style={{ width: "auto" }} checked={enabled.includes(p.code)} disabled={a.busy} onChange={() => toggle(p.code)} />],
+        ["On", (p: any) => <input type="checkbox" aria-label={`Apply ${p.name}`} style={{ width: "auto" }} checked={enabled.includes(p.code)} disabled={a.busy} onChange={() => toggle(p.code)} />],
         ["Law", (p: any) => <a href="#" onClick={(e) => { e.preventDefault(); setOpen(p.code); }}>{p.name}</a>], ["Where", (p: any) => p.jurisdiction],
         ["Checked", (p: any) => p.reviewed],
         ["", (p: any) => enabled[0] === p.code ? <Badge v="active" label="default" /> : enabled.includes(p.code) && <button className="secondary" disabled={a.busy} onClick={() => makeDefault(p.code)}>Make default</button>]]} /></div>
@@ -561,11 +562,11 @@ export function Security() {
         <Table rows={(c.data?.packs || []).flatMap((p: any) => p.contacts)} cols={[["Role", (r: any) => r.label], ["Reference", (r: any) => r.ref],
           ["Holder", (r: any) => r.holder ? `${r.holder.name}${r.holder.designation ? `, ${r.holder.designation}` : ""}` : <Badge v="missing" />]]} />
         <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/security/contacts", contact)).then(() => { setContact({ ...contact, name: "", designation: "", email: "", phone: "" }); reload(); }); }}>
-          <select value={contact.role} onChange={(e) => setContact({ ...contact, role: e.target.value })} style={{ flex: 1 }}>{ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-          <input placeholder="Name" required value={contact.name} onChange={(e) => setContact({ ...contact, name: e.target.value })} style={{ flex: 1 }} />
-          <input placeholder="Designation" value={contact.designation} onChange={(e) => setContact({ ...contact, designation: e.target.value })} style={{ flex: 1 }} />
-          <input placeholder="Email" value={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.value })} style={{ flex: 1 }} />
-          <input placeholder="Phone" value={contact.phone} onChange={(e) => setContact({ ...contact, phone: e.target.value })} style={{ flex: 1 }} />
+          <select aria-label="Role" value={contact.role} onChange={(e) => setContact({ ...contact, role: e.target.value })} style={{ flex: 1 }}>{ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          <input aria-label="Name" placeholder="Name" required value={contact.name} onChange={(e) => setContact({ ...contact, name: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="Designation" placeholder="Designation" value={contact.designation} onChange={(e) => setContact({ ...contact, designation: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="Email" placeholder="Email" value={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="Phone" placeholder="Phone" value={contact.phone} onChange={(e) => setContact({ ...contact, phone: e.target.value })} style={{ flex: 1 }} />
           <button disabled={a.busy}>Appoint</button>
         </form>
       </div>
@@ -595,10 +596,10 @@ export function Security() {
         <Table rows={systems.data} empty="No protected systems recorded." cols={[["Code", (s: any) => <a href="#" onClick={(e) => { e.preventDefault(); setOpen(s.code); }}>{s.code}</a>], ["Name", (s: any) => s.name],
           ["Notification", (s: any) => s.notification_ref], ["Sector", (s: any) => s.sector ?? "—"], ["Authorised people", (s: any) => s.authorised]]} />
         <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/security/protected-systems", { ...sys, sector: sys.sector || null })).then(() => { setSys({ code: "", name: "", notification_ref: "", sector: "" }); reload(); }); }}>
-          <input placeholder="code, e.g. core-banking" required value={sys.code} onChange={(e) => setSys({ ...sys, code: e.target.value })} style={{ flex: 1 }} />
-          <input placeholder="Name" required value={sys.name} onChange={(e) => setSys({ ...sys, name: e.target.value })} style={{ flex: 1 }} />
-          <input placeholder="Gazette notification under s.70(1)" required value={sys.notification_ref} onChange={(e) => setSys({ ...sys, notification_ref: e.target.value })} style={{ flex: 2 }} />
-          <input placeholder="Sector" value={sys.sector} onChange={(e) => setSys({ ...sys, sector: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="code, e.g. core-banking" placeholder="code, e.g. core-banking" required value={sys.code} onChange={(e) => setSys({ ...sys, code: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="Name" placeholder="Name" required value={sys.name} onChange={(e) => setSys({ ...sys, name: e.target.value })} style={{ flex: 1 }} />
+          <input aria-label="Gazette notification under s.70(1)" placeholder="Gazette notification under s.70(1)" required value={sys.notification_ref} onChange={(e) => setSys({ ...sys, notification_ref: e.target.value })} style={{ flex: 2 }} />
+          <input aria-label="Sector" placeholder="Sector" value={sys.sector} onChange={(e) => setSys({ ...sys, sector: e.target.value })} style={{ flex: 1 }} />
           <button disabled={a.busy}>Add</button>
         </form>
         {open && <>
@@ -610,13 +611,72 @@ export function Security() {
             <button className="secondary" disabled={a.busy || !people.data?.length} onClick={() => { const summary = prompt("Summary of this yearly review (everyone listed is kept; revoke anyone first)"); if (summary) a.run(() => api.post(`/v1/security/protected-systems/${open}/personnel-review`, { keep: (people.data || []).map((p: any) => p.grant_id), summary })).then(reload); }}>Record yearly review</button>
           </div>
           <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post(`/v1/security/protected-systems/${open}/personnel`, grant)).then(() => { setGrant({ person: "", role: "", access_level: "" }); reload(); }); }}>
-            <input placeholder="Person" required value={grant.person} onChange={(e) => setGrant({ ...grant, person: e.target.value })} style={{ flex: 1 }} />
-            <input placeholder="Role" required value={grant.role} onChange={(e) => setGrant({ ...grant, role: e.target.value })} style={{ flex: 1 }} />
-            <input placeholder="Access level" required value={grant.access_level} onChange={(e) => setGrant({ ...grant, access_level: e.target.value })} style={{ flex: 1 }} />
+            <input aria-label="Person" placeholder="Person" required value={grant.person} onChange={(e) => setGrant({ ...grant, person: e.target.value })} style={{ flex: 1 }} />
+            <input aria-label="Role" placeholder="Role" required value={grant.role} onChange={(e) => setGrant({ ...grant, role: e.target.value })} style={{ flex: 1 }} />
+            <input aria-label="Access level" placeholder="Access level" required value={grant.access_level} onChange={(e) => setGrant({ ...grant, access_level: e.target.value })} style={{ flex: 1 }} />
             <button disabled={a.busy}>Authorise</button>
           </form>
         </>}
       </div>}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ compliance overview
+const KIND: Record<string, string> = { rights_request: "Rights request", breach_duty: "Breach notification", security_control: "Security control" };
+
+function Score({ v, label }: { v: number; label: string }) {
+  const tone = v >= 90 ? "var(--good)" : v >= 70 ? "var(--warn)" : "var(--bad)";
+  return (
+    <div className="score">
+      <div className="v" style={{ color: tone }}>{v}%</div>
+      <div className="meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={v} aria-label={label}>
+        <span style={{ width: `${v}%`, background: tone }} />
+      </div>
+    </div>
+  );
+}
+
+export function Overview() {
+  const o = useLoad(() => api.get("/v1/compliance/overview"));
+  const x = o.data;
+  const lawName = (code: string) => x?.laws.find((l: any) => l.regime === code)?.regime.replace("_", " ").toUpperCase() ?? code;
+  const dueRows = (rows: any[]) => <Table rows={rows} empty="Nothing in the next 14 days." cols={[
+    ["Due", (u: any) => <span style={{ color: u.overdue ? "var(--bad)" : undefined }}>{fmt(u.due_at)}</span>], ["Law", (u: any) => lawName(u.regime)],
+    ["What", (u: any) => KIND[u.kind] ?? u.kind], ["", (u: any) => <Link to={u.link}>{u.title}</Link>]]} />;
+  return (
+    <>
+      <h1 className="page-title">Compliance overview</h1>
+      <Err msg={o.error} />
+      {!x && !o.error && <p className="muted">Loading…</p>}
+      {x && <>
+        <p className="muted">Each score is the share of checks that pass for that law. Every failing check is listed with a link to fix it. Updated {fmt(x.generated_at)}.</p>
+        <div className="grid">
+          <div className="stat"><Score v={x.overall} label="Overall compliance score" /><div className="l">Overall, {x.laws.length} {x.laws.length === 1 ? "law" : "laws"}</div></div>
+          <div className="stat"><div className="v" style={{ color: x.overdue.length ? "var(--bad)" : undefined }}>{x.overdue.length}</div><div className="l">Overdue now</div></div>
+          <div className="stat"><div className="v">{x.upcoming.length}</div><div className="l">Due in the next 14 days</div></div>
+        </div>
+        <h2>By law</h2>
+        <div className="grid laws">
+          {x.laws.map((l: any) => (
+            <section className="card" key={l.regime} aria-labelledby={`law-${l.regime}`}>
+              <h3 id={`law-${l.regime}`}>{l.name}</h3>
+              <Score v={l.score} label={`${l.regime} compliance score`} />
+              <p className="muted">{l.passed} of {l.total} checks pass · pack checked {l.reviewed}</p>
+              {l.failing.length > 0 ? <ul className="fails">{l.failing.map((c: any) => <li key={c.id}>
+                {c.link ? <Link to={c.link}>{c.label}</Link> : c.label}{c.detail && <span className="muted"> ({c.detail})</span>}</li>)}</ul>
+                : <p>All checks pass.</p>}
+              <details><summary>All checks</summary><ul>{l.checks.map((c: any) => <li key={c.id}><Badge v={c.ok ? "passed" : "failed"} /> {c.label}</li>)}</ul></details>
+            </section>))}
+        </div>
+        {x.overdue.length > 0 && <div className="card"><h2>Overdue</h2>{dueRows(x.overdue)}</div>}
+        <div className="card"><h2>Coming up (14 days)</h2>{dueRows(x.upcoming)}</div>
+        <div className="card">
+          <h2>Rights requests by month</h2>
+          <Table rows={x.requests_trend} cols={[["Month", (t: any) => t.month], ["Received", (t: any) => t.received], ["Closed", (t: any) => t.closed],
+            ["Closed on time", (t: any) => t.closed ? `${t.on_time} (${Math.round(100 * t.on_time / t.closed)}%)` : "—"]]} />
+        </div>
+      </>}
     </>
   );
 }

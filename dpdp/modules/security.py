@@ -269,8 +269,13 @@ def _status(last: datetime | None, every: int | None, now: datetime) -> tuple[st
 @router.get("/compliance")
 def compliance(caller: Caller = Depends(READ)):
     """What each enabled security pack needs, what is on record, and what is due or overdue."""
-    tid, now = caller.tenant_id, datetime.now(UTC)
-    with db.tx(tid, caller.actor) as cur:
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        return compliance_data(cur, caller.tenant_id)
+
+
+def compliance_data(cur: Cursor, tid) -> dict:
+    now = datetime.now(UTC)
+    if True:
         enabled = _enabled(cur, tid)
         contacts = {r["role"]: r for r in cur.execute("""SELECT role, name, designation, appointed_at FROM security.contacts
                                                          WHERE tenant_id=%s AND ended_at IS NULL""", (tid,))}

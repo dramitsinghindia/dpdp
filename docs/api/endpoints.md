@@ -68,6 +68,7 @@
 | `GET` | `/v1/audit/events` | Audit Events |
 | `GET` | `/v1/audit/export` | Annual independent audit bundle (Rule 13): RoPA, DPIAs, algorithms, consent and DSAR statistics, |
 | `GET` | `/v1/audit/verify` | Audit Verify |
+| `GET` | `/v1/compliance/overview` | Overview |
 | `GET` | `/v1/dashboard` | Dashboard |
 | `POST` | `/v1/dpias` | Create Dpia |
 | `POST` | `/v1/dpias/{dpia_id}/decision` | Decide Dpia |

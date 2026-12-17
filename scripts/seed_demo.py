@@ -6,6 +6,11 @@
 Creates purposes, a notice in all 23 languages (English text, marked as demo translations), systems, data assets,
 a processor, 40 customers with consents (some withdrawn, two children with a verified guardian pending), rights
 requests, a legal hold, an algorithm with fairness tests, a DPIA, and a breach DRILL taken to the 72-hour report.
+With --all-laws it also turns on GDPR, CCPA, CERT-In and IT Act s.70 and adds data for each: purposes on contract,
+legitimate interests and CCPA notice, a GDPR portability request with an extension, CCPA opt-outs from the Global
+Privacy Control signal, a CERT-In point of contact, a protected system with authorised personnel and activities,
+and a cyber incident on it. Some security roles are left empty on purpose, so the compliance overview shows gaps.
+
 Only use it on a demo or test tenant: everything it creates is fictitious.
 """
 from __future__ import annotations
@@ -32,6 +37,12 @@ class Client:
         r = self.c.post(url, json=body, headers=self.h)
         if r.status_code not in ok:
             raise SystemExit(f"POST {url} -> {r.status_code}: {r.text[:300]}")
+        return r.json()
+
+    def put(self, url, body=None):
+        r = self.c.put(url, json=body, headers=self.h)
+        if r.status_code != 200:
+            raise SystemExit(f"PUT {url} -> {r.status_code}: {r.text[:300]}")
         return r.json()
 
     def get(self, url, **params):
@@ -132,7 +143,58 @@ def seed(api: Client, customers: int = 40, rnd: random.Random | None = None) -> 
         "consequences": "Possible unwanted emails", "mitigation": "The vendor confirmed deletion in writing",
         "safety_steps": "Ignore emails asking for passwords or OTPs"}})
     return {"purposes": len(purposes), "customers": customers, "notice_locales": len(LOCALES),
-            "breach_drill": inc["reference_no"]}
+            "breach_drill": inc["reference_no"], "content_hash": content_hash}
+
+
+def seed_all_laws(api: Client, base: dict) -> dict:
+    """Run after seed(): adds GDPR, CCPA, CERT-In and IT Act s.70 data on top of the DPDP demo."""
+    now = datetime.now(UTC)
+    api.put("/v1/admin/regimes", {"regimes": ["dpdp", "gdpr", "ccpa", "cert_in", "it_act_70"]})
+    for p in [dict(code="eu_invoicing", title="Invoicing EU customers", lawful_basis="contract", data_categories=["contact", "invoices"]),
+              dict(code="eu_product_analytics", title="Product analytics", lawful_basis="legitimate_interests",
+                   basis_note="Improving the checkout; balanced against users' expectations in the DPIA", data_categories=["usage"]),
+              dict(code="ca_ad_partners", title="Sharing with ad partners", lawful_basis="notice", opt_out_category="share",
+                   data_categories=["behavioural"]),
+              dict(code="ca_precise_geo", title="Store finder", lawful_basis="notice", opt_out_category="sensitive",
+                   data_categories=["location"])]:
+        api.post("/v1/purposes", p)
+    refs = [f"cust_{1000 + i}" for i in range(base["customers"])]
+
+    # GDPR: a portability request extended by two months (Art 12(3)), and an access request
+    port = api.post("/v1/rights/requests", {"principal_ref": refs[21], "type": "portability", "regime": "gdpr"})
+    api.post(f"/v1/rights/requests/{port['request_id']}/extend", {"reason": "Records spread across three archived systems"})
+    api.post("/v1/rights/requests", {"principal_ref": refs[22], "type": "access", "regime": "gdpr"})
+
+    # CCPA: browsers sending Global Privacy Control are opted out of sharing on the first check, plus explicit requests
+    for ref in refs[23:27]:
+        api.get("/v1/consent/verify", principal_ref=ref, purpose="ca_ad_partners", gpc="true")
+    api.post("/v1/privacy/opt-outs", {"principal_ref": refs[27], "kind": "sale_share"})
+    api.post("/v1/rights/requests", {"principal_ref": refs[28], "type": "access", "regime": "ccpa"})
+    api.post("/v1/rights/requests", {"principal_ref": refs[29], "type": "limit_sensitive", "regime": "ccpa"})
+
+    # CERT-In: point of contact. IT Act s.70: a protected system, its people and activities; two ISSC roles left empty
+    api.post("/v1/security/contacts", {"role": "cert_in_poc", "name": "R. Iyer", "designation": "CISO",
+                                       "email": "soc@demo.example", "phone": "+91 22 4000 0000"})
+    for role, name in [("issc_chair", "M. Kulkarni"), ("ciso", "R. Iyer"), ("it_head", "S. Menon")]:
+        api.post("/v1/security/contacts", {"role": role, "name": name})
+    api.post("/v1/security/protected-systems", {"code": "core-banking", "name": "Core banking",
+                                                "notification_ref": "S.O. 1234(E) (demo)", "sector": "BFSI"})
+    for person, role, level in [("A. Rao", "DBA", "administrator"), ("B. Shah", "Vendor engineer", "remote support"),
+                                ("C. D'Souza", "Operations", "read only")]:
+        api.post("/v1/security/protected-systems/core-banking/personnel", {"person": person, "role": role, "access_level": level})
+    for activity, days, system in [("isms_review", 60, None), ("issc_meeting", 100, None), ("vtr_analysis", 200, "core-banking"),
+                                   ("validation_assessment", 800, "core-banking"), ("log_retention_check", 20, None)]:
+        api.post("/v1/security/activities", {"activity": activity, "system_code": system,
+                                             "performed_at": (now - timedelta(days=days)).isoformat(),
+                                             "summary": f"Demo record: {activity.replace('_', ' ')}"})
+    aware = now - timedelta(hours=2)
+    inc = api.post("/v1/breaches", {"title": "Ransomware on a branch file server", "detected_at": aware.isoformat(),
+                                    "aware_at": aware.isoformat(), "nature": "unavailability", "data_categories": ["contact"],
+                                    "cyber_category": "Malicious code attacks (virus, worm, trojan, bots, spyware, ransomware, cryptominers)",
+                                    "protected_systems": ["core-banking"], "affected_principals_est": 120,
+                                    "description": "Demo incident"})
+    return {**base, "regimes": 5, "cyber_incident": inc["reference_no"],
+            "obligations": sorted({o["regime"] for o in inc["obligations"]})}
 
 
 def main() -> int:
@@ -140,8 +202,11 @@ def main() -> int:
     ap.add_argument("--platform", default="http://localhost:8000")
     ap.add_argument("--api-key", required=True)
     ap.add_argument("--customers", type=int, default=40)
+    ap.add_argument("--all-laws", action="store_true", help="also enable GDPR, CCPA, CERT-In and IT Act s.70 with demo data")
     a = ap.parse_args()
-    print(seed(Client(a.platform, a.api_key), a.customers))
+    api = Client(a.platform, a.api_key)
+    out = seed(api, a.customers)
+    print(seed_all_laws(api, out) if a.all_laws else out)
     return 0
 
 

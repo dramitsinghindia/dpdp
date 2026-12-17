@@ -3,24 +3,26 @@ import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { api, consoleToken } from "../api";
 import { finishLogin, startLogin } from "../oidc";
 import { Err, Field, errText, useLoad } from "../ui";
-import { ApiKeys, AuditPage, Laws, Security, BreachDetail, Breaches, ConsentPage, Dashboard, Erasure, Governance, Inventory, RequestDetail, Requests, Vendors } from "./pages";
+import { ApiKeys, AuditPage, Laws, Overview, Security, BreachDetail, Breaches, ConsentPage, Dashboard, Erasure, Governance, Inventory, RequestDetail, Requests, Vendors } from "./pages";
 
 export default function Console() {
   const [token, setToken] = useState(consoleToken.get());
   if (!token) return <SignIn onToken={(t) => { consoleToken.set(t); setToken(t); }} />;
   const out = () => { consoleToken.clear(); setToken(null); };
-  const links: [string, string][] = [["", "Dashboard"], ["requests", "Rights & grievances"], ["breaches", "Breaches"], ["consent", "Consent & notices"],
+  const links: [string, string][] = [["", "Compliance overview"], ["activity", "Activity dashboard"], ["requests", "Rights & grievances"], ["breaches", "Breaches"], ["consent", "Consent & notices"],
     ["erasure", "Retention & erasure"], ["inventory", "Data map & RoPA"], ["vendors", "Processors"], ["governance", "Governance & SDF"], ["audit", "Audit & export"], ["laws", "Laws (GDPR, CCPA…)"], ["security", "Cyber security (CERT-In)"], ["keys", "API keys"]];
   return (
     <div className="shell">
-      <nav className="nav">
+      <a className="skip" href="#main">Skip to content</a>
+      <nav className="nav" aria-label="Console sections">
         <h1>DPDP Console</h1>
         {links.map(([p, l]) => <NavLink key={p} end={p === ""} to={`/console/${p}`}>{l}</NavLink>)}
         <a href="#" onClick={(e) => { e.preventDefault(); out(); }}>Sign out</a>
       </nav>
-      <main className="main">
+      <main className="main" id="main" tabIndex={-1}>
         <Routes>
-          <Route index element={<Dashboard />} />
+          <Route index element={<Overview />} />
+          <Route path="activity" element={<Dashboard />} />
           <Route path="requests" element={<Requests />} />
           <Route path="requests/:id" element={<RequestDetail />} />
           <Route path="breaches" element={<Breaches />} />
