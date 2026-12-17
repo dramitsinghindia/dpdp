@@ -152,6 +152,25 @@ def run_notifications(tid, now: datetime) -> dict:
         return channels.drain(cur, tid, now)
 
 
+def run_ntp(tid, now: datetime) -> str | None:
+    """CERT-In Directions (i): check the clock daily when DPDP_NTP_CHECK=1 and the cert_in pack is on."""
+    import os
+
+    from dpdp import regimes
+    from dpdp.config import settings
+    from dpdp.modules import security
+    if os.environ.get("DPDP_NTP_CHECK") != "1":
+        return None
+    with db.tx(tid, "worker") as cur:
+        if "cert_in" not in regimes.for_tenant(cur, tid):
+            return None
+        last = cur.execute("""SELECT max(recorded_at) AS at FROM security.activities WHERE tenant_id=%s
+                              AND activity='ntp_check'""", (tid,)).fetchone()["at"]
+        if last and now - last < timedelta(hours=23):
+            return None
+        return security.ntp_check(cur, tid, settings().ntp_servers)["outcome"]
+
+
 def run_once(now: datetime | None = None, checkpoint: bool = True, sender=_post) -> dict:
     now = now or datetime.now(UTC)
     report = {}
@@ -163,6 +182,7 @@ def run_once(now: datetime | None = None, checkpoint: bool = True, sender=_post)
                 r["checkpoint"] = run_checkpoint(tid)
                 with db.tx(tid, "worker") as cur:
                     r["housekeeping"] = housekeeping.run(cur, tid, now)
+                r["ntp"] = run_ntp(tid, now)
         except Exception as e:  # noqa: BLE001
             log.exception("worker pass failed for tenant %s", tid)
             r = {"error": str(e)[:300]}

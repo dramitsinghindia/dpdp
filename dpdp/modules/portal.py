@@ -150,11 +150,11 @@ def me(slug: str, s: PrincipalSession = Depends(principal_session)):
                                WHERE tenant_id=%s AND active AND lawful_basis NOT IN ('consent','legitimate_use')
                                ORDER BY title""", (s.tenant_id,)).fetchall()
         opt = privacy.active_opt_outs(cur, s.tenant_id, s.principal_token)
-    primary = regimes.get(codes[0])
+    primary = regimes.get(regimes.primary(codes))
     out = {"data_fiduciary": t["legal_name"], "dpo_contact": t["dpo_contact"], "locale": p["preferred_locale"],
            "is_minor": p["is_minor"], "consents": consents, "legitimate_uses": legit, "requests": reqs,
            "nomination": nominee, "children": [c["child_token"] for c in children]}
-    if codes != ["dpdp"]:  # DPDP-only organisations see exactly what they saw before
+    if [c for c in codes if regimes.is_privacy(c)] != ["dpdp"]:  # DPDP-only organisations see what they saw before
         out.update({"regimes": codes, "regulator": primary["regulator"], "other_bases": other,
                     "rights": [{"type": k, "label": v["label"]} for k, v in primary["rights"].items()],
                     "privacy_choices": {"available": regimes.honours_gpc(codes),

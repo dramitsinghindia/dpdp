@@ -39,6 +39,11 @@ def _validate(p: dict, where: str) -> dict:
     bad = set(p["lawful_bases"]) - set(ALL_BASES)
     if bad:
         raise ValueError(f"{where}: unknown lawful bases {sorted(bad)}")
+    if p.get("kind", "privacy") == "privacy" and not p["rights"]:
+        raise ValueError(f"{where}: a privacy law needs rights")
+    for c in p.get("controls", []):
+        if not {"id", "label", "activity"} <= set(c):
+            raise ValueError(f"{where}: control needs id, label, activity")
     for t, r in p["rights"].items():
         if t not in REQUEST_TYPES:
             raise ValueError(f"{where}: unknown right {t}")
@@ -173,10 +178,19 @@ def forget_tenant(tenant_id) -> None:
     _TENANT.pop(str(tenant_id), None)
 
 
+def is_privacy(code: str) -> bool:
+    return get(code).get("kind", "privacy") == "privacy"
+
+
+def primary(codes: list[str]) -> str:
+    """The default law for rights requests: the first enabled privacy law (security packs have no rights)."""
+    return next((c for c in codes if is_privacy(c)), "dpdp")
+
+
 def pick(cur, tenant_id, requested: str | None) -> str:
     enabled = for_tenant(cur, tenant_id)
     if requested is None:
-        return enabled[0]
+        return primary(enabled)
     if requested not in enabled:
         raise Problem(422, "regime_not_enabled", f"{requested} is not enabled for this organisation")
     return requested
@@ -186,16 +200,22 @@ def allowed_bases(codes: list[str]) -> set[str]:
     return {b for c in codes for b in get(c)["lawful_bases"]}
 
 
+def log_retention_days(codes: list[str]) -> int:
+    return max([get(c).get("log_retention_days", 0) for c in codes] or [0])
+
+
 def honours_gpc(codes: list[str]) -> bool:
     return any(get(c).get("honours_gpc") for c in codes)
 
 
 # ------------------------------------------------------------------ breach
-def breach_duties(codes: list[str], aware_at: datetime) -> list[dict]:
+def breach_duties(codes: list[str], aware_at: datetime, protected_systems: list[str] | None = None) -> list[dict]:
     """The notification duties each enabled law adds for one incident, with fixed deadlines where the law has one."""
     out = []
     for c in codes:
         for b in get(c)["breach"]:
+            if b.get("condition") == "affects_protected_system" and not protected_systems:
+                continue
             due = b["due"]
             fixed = None if "rule" in due or due.get("from", "aware_at") != "aware_at" else apply(aware_at, due, c)
             out.append({"regime": c, "recipient": b["recipient"], "label": b["label"], "ref": b.get("ref"),

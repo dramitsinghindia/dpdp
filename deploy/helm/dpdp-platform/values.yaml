@@ -1,6 +1,6 @@
 image:
   repository: harbor.internal.example.in/dpdp/dpdp-platform   # air-gapped: mirror into your registry
-  tag: "1.2.0"
+  tag: "1.3.0"
   pullPolicy: IfNotPresent
 
 deploymentProfile: sovereign   # sovereign | airgapped | saas

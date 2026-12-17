@@ -34,7 +34,7 @@ _CHOICE_TEXT = {"sale_share": "do not sell or share my personal information",
 # ------------------------------------------------------------------ rule packs
 def _summary(p: dict) -> dict:
     return {"code": p["code"], "name": p["name"], "jurisdiction": p.get("jurisdiction"), "reviewed": p["reviewed"],
-            "regulator": p["regulator"]}
+            "regulator": p["regulator"], "kind": p.get("kind", "privacy")}
 
 
 @router.get("/v1/regimes")
@@ -52,7 +52,7 @@ def get_regime(code: str, caller: Caller = Depends(require("admin", "consent:adm
 def tenant_regimes(caller: Caller = Depends(require("admin", "audit:read", "consent:admin", "rights:admin"))):
     with db.tx(caller.tenant_id, caller.actor) as cur:
         codes = regimes.for_tenant(cur, caller.tenant_id)
-    return {"regimes": codes, "default": codes[0], "available": list(regimes.packs())}
+    return {"regimes": codes, "default": regimes.primary(codes), "available": list(regimes.packs())}
 
 
 class RegimesIn(BaseModel):
@@ -64,6 +64,8 @@ def set_regimes(body: RegimesIn, caller: Caller = Depends(require("admin"))):
     codes = list(dict.fromkeys(body.regimes))
     for c in codes:
         regimes.get(c)
+    if not any(regimes.is_privacy(c) for c in codes):
+        raise Problem(422, "privacy_law_required", "keep at least one privacy law (e.g. dpdp) for rights requests")
     tid = caller.tenant_id
     with db.tx(tid, caller.actor) as cur:
         in_use = cur.execute("""SELECT DISTINCT lawful_basis FROM consent.purposes WHERE tenant_id=%s AND active""",
@@ -77,7 +79,7 @@ def set_regimes(body: RegimesIn, caller: Caller = Depends(require("admin"))):
         audit.record(cur, tid, actor_type="user", actor_id=caller.actor, action="tenant.regimes.update",
                      resource="tenant:regimes", details={"before": before, "after": codes})
     regimes.forget_tenant(tid)
-    return {"regimes": codes, "default": codes[0]}
+    return {"regimes": codes, "default": regimes.primary(codes)}
 
 
 # ------------------------------------------------------------------ opt-outs

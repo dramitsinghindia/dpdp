@@ -66,6 +66,8 @@ class IncidentIn(BaseModel):
     locations: list[str] = []
     description: str = ""
     severity: Literal["low", "medium", "high", "critical"] | None = None
+    cyber_category: str | None = Field(None, description="CERT-In Annexure I incident type (see GET /v1/regimes/cert_in)")
+    protected_systems: list[str] = Field([], description="codes of protected systems (IT Act s.70) the incident touches")
     is_drill: bool = Field(False, description="Tabletop / go-live drill: runs the full workflow, but no principal "
                                                "notices are queued and no webhooks are sent")
 
@@ -97,6 +99,12 @@ def report_incident(body: IncidentIn, caller: Caller = Depends(require("breach:a
             if not p:
                 raise Problem(404, "processor_not_found")
             processor_id = p["processor_id"]
+        codes = regimes.for_tenant(cur, tid)
+        if body.cyber_category and body.cyber_category not in regimes.get("cert_in")["incident_categories"]:
+            raise Problem(422, "unknown_cyber_category", "use one of the CERT-In Annexure I types")
+        if body.protected_systems:
+            from dpdp.modules import security
+            security.protected_codes(cur, tid, body.protected_systems)
         severity = body.severity or triage(body.nature, body.data_categories, body.affected_principals_est,
                                            body.involves_children, body.data_encrypted)
         due = body.aware_at + settings().breach_report_window
@@ -104,14 +112,13 @@ def report_incident(body: IncidentIn, caller: Caller = Depends(require("breach:a
             """INSERT INTO breach.incidents (tenant_id, reference_no, title, detected_at, aware_at, occurred_from, occurred_to,
                                              severity, nature, data_categories, affected_principals_est, involves_children,
                                              data_encrypted, processor_id, locations, root_cause, report_due_at,
-                                             report_due_effective_at, is_drill)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s) RETURNING *""",
+                                             report_due_effective_at, is_drill, cyber_category, protected_system_codes)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s,%s) RETURNING *""",
             (tid, f"{'DRILL' if body.is_drill else 'BR'}-{datetime.now(UTC):%Y}-{secrets.token_hex(3).upper()}", body.title, body.detected_at,
              body.aware_at, body.occurred_from, body.occurred_to, severity, body.nature, body.data_categories,
              body.affected_principals_est, body.involves_children, body.data_encrypted, processor_id, body.locations,
-             due, due, body.is_drill)).fetchone()
+             due, due, body.is_drill, body.cyber_category, body.protected_systems)).fetchone()
         _timeline(cur, tid, inc["incident_id"], caller.actor, f"Incident reported: {body.description or body.title}")
-        codes = regimes.for_tenant(cur, tid)
         if "dpdp" in codes:
             _schedule_reminders(cur, tid, inc["incident_id"], due)
         _create_duties(cur, tid, inc, codes)
@@ -129,7 +136,7 @@ def report_incident(body: IncidentIn, caller: Caller = Depends(require("breach:a
 
 def _create_duties(cur: Cursor, tid, inc: dict, codes: list[str]) -> None:
     """One row per notification duty of each enabled law (GDPR Art. 33, CCPA 1798.82, ...)."""
-    for d in regimes.breach_duties(codes, inc["aware_at"]):
+    for d in regimes.breach_duties(codes, inc["aware_at"], inc["protected_system_codes"]):
         due = inc["report_due_effective_at"] if (d["regime"], d["recipient"]) == ("dpdp", "regulator") else d["due_at"]
         row = cur.execute("""INSERT INTO breach.obligations (tenant_id, incident_id, regime, recipient, label, ref, condition,
                                                              due_at, due_rule)
@@ -168,7 +175,8 @@ def _view(cur: Cursor, incident_id) -> dict:
     remaining = (i["report_due_effective_at"] - now).total_seconds() / 3600
     return {"incident_id": str(i["incident_id"]), "reference_no": i["reference_no"], "title": i["title"],
             "status": i["status"], "severity": i["severity"], "nature": i["nature"], "is_drill": i["is_drill"],
-            "dismissed_reason": i["dismissed_reason"],
+            "dismissed_reason": i["dismissed_reason"], "cyber_category": i["cyber_category"],
+            "protected_systems": i["protected_system_codes"],
             "detected_at": i["detected_at"], "aware_at": i["aware_at"],
             "clock": {"report_due_at": i["report_due_at"], "report_due_effective_at": i["report_due_effective_at"],
                       "hours_remaining": round(remaining, 2) if not detailed else None,
@@ -505,6 +513,17 @@ def fire_duty(cur: Cursor, tid, obligation_id, hours_left: int) -> None:
     audit.record(cur, tid, actor_type="system", actor_id="breach-clock", action="breach.duty.reminder",
                  resource=f"breach:{d['reference_no']}", outcome="error" if hours_left == 0 else "success",
                  details={"hours_left": hours_left, "regime": d["regime"], "recipient": d["recipient"]})
+
+
+@router.get("/{incident_id}/cert-in-report")
+def cert_in_report(incident_id: uuid.UUID, caller: Caller = Depends(require("breach:admin", "security:admin", "audit:read"))):
+    """The facts CERT-In asks for, gathered from the incident record, for the 6-hour report."""
+    from dpdp.modules import security
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        inc = cur.execute("SELECT * FROM breach.incidents WHERE incident_id=%s", (incident_id,)).fetchone()
+        if not inc:
+            raise Problem(404, "incident_not_found")
+        return security.cert_in_facts(cur, caller.tenant_id, inc)
 
 
 @router.get("/{incident_id}/drill-report")

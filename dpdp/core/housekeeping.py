@@ -21,7 +21,11 @@ def _days(name: str, default: int, minimum: int = 1) -> int:
 def run(cur: Cursor, tenant_id, now: datetime) -> dict:
     otp = now - timedelta(days=_days("DPDP_OTP_RETENTION_DAYS", 1))
     sessions = now - timedelta(days=_days("DPDP_SESSION_RETENTION_DAYS", 7))
-    deliveries = now - timedelta(days=_days("DPDP_DELIVERY_RETENTION_DAYS", 30))
+    from dpdp import regimes
+    # CERT-In Directions (iv): logs kept for a rolling 180 days. Webhook delivery records are this platform's log of
+    # what it sent to other systems, so they are never deleted sooner when the cert_in pack is on.
+    log_floor = regimes.log_retention_days(regimes.for_tenant(cur, tenant_id))
+    deliveries = now - timedelta(days=max(_days("DPDP_DELIVERY_RETENTION_DAYS", 30), log_floor))
     timers = now - timedelta(days=_days("DPDP_TIMER_RETENTION_DAYS", 90))
     notices = now - timedelta(days=_days("DPDP_NOTIFY_RETENTION_DAYS", 400, minimum=365))
     out = {}

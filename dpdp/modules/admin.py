@@ -17,7 +17,7 @@ router = APIRouter(tags=["admin"])
 
 ALL_SCOPES = ["consent:write", "consent:verify", "consent:admin", "consent:ack", "rights:write", "rights:admin",
               "breach:report", "breach:admin", "breach:approve", "lifecycle:admin", "erasure:receipt", "vendor:admin",
-              "vendor:attest", "inventory:admin", "inventory:scan", "governance:admin", "governance:approve", "audit:read",
+              "vendor:attest", "inventory:admin", "inventory:scan", "governance:admin", "governance:approve", "security:admin", "audit:read",
               "admin"]
 
 

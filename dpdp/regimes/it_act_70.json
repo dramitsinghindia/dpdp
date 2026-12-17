@@ -1,0 +1,54 @@
+{
+  "code": "it_act_70",
+  "kind": "security",
+  "name": "India: Protected systems under section 70 of the IT Act, 2000 and the Protected System Rules, 2018",
+  "jurisdiction": "IN",
+  "reviewed": "2026-12-17",
+  "regulator": "National Critical Information Infrastructure Protection Centre (NCIIPC)",
+  "sources": [
+    "https://www.nciipc.gov.in",
+    "Information Technology (Information Security Practices and Procedures for Protected System) Rules, 2018 (G.S.R. notified 22 May 2018), rules 3 and 4",
+    "https://future.indiankanoon.org/doc/190913753/"
+  ],
+  "lawful_bases": [],
+  "rights": {},
+  "applies_note": "Only systems the appropriate Government has declared protected by notification under section 70(1). Record the notification for each.",
+  "contacts": [
+    {"role": "issc_chair", "label": "ISSC chair: Chief Executive, Managing Director or Secretary", "ref": "Rule 3(1)(a)"},
+    {"role": "it_head", "label": "ISSC member: IT head or equivalent", "ref": "Rule 3(1)(b)(i)"},
+    {"role": "ciso", "label": "Chief Information Security Officer (also ISSC member)", "ref": "Rules 3(1)(b)(ii), 3(3)(a)"},
+    {"role": "financial_advisor", "label": "ISSC member: Financial Advisor or equivalent", "ref": "Rule 3(1)(b)(iii)"},
+    {"role": "nciipc_rep", "label": "ISSC member: representative of NCIIPC", "ref": "Rule 3(1)(b)(iv)"}
+  ],
+  "breach": [
+    {"recipient": "nciipc", "label": "Report the cyber incident on the protected system to NCIIPC, following its current Incident Response SOP",
+     "ref": "Rule 4(4)", "due": {"rule": "without_delay"}, "condition": "affects_protected_system"}
+  ],
+  "controls": [
+    {"id": "isms", "label": "Information Security Management System planned, implemented and continually improved", "ref": "Rule 3(3)(b)",
+     "activity": "isms_review", "every_months": 12, "periodicity": "recommended"},
+    {"id": "policies", "label": "Information security policies approved by the ISSC", "ref": "Rule 3(2)(a)",
+     "activity": "issc_meeting", "every_months": 12, "periodicity": "recommended"},
+    {"id": "validation", "label": "Validation assessment of the protected system", "ref": "Rule 3(2)(f)",
+     "activity": "validation_assessment", "every_months": 24, "per_system": true, "periodicity": "statutory"},
+    {"id": "architecture", "label": "Network architecture documented, with every change recorded", "ref": "Rule 3(3)(c)",
+     "activity": "architecture_documented", "per_system": true, "periodicity": "on_change"},
+    {"id": "personnel", "label": "Authorised personnel documented and reviewed", "ref": "Rule 3(3)(d)",
+     "activity": "personnel_review", "every_months": 12, "per_system": true, "periodicity": "statutory"},
+    {"id": "inventory", "label": "Hardware and software inventory documented", "ref": "Rule 3(3)(e)",
+     "activity": "inventory_documented", "per_system": true, "periodicity": "on_change"},
+    {"id": "vtr", "label": "Vulnerability, threat and risk analysis (and after every significant change), shared with the ISSC", "ref": "Rule 3(3)(f)",
+     "activity": "vtr_analysis", "every_months": 12, "per_system": true, "periodicity": "statutory"},
+    {"id": "crisis_plan", "label": "Cyber Crisis Management Plan, maintained with NCIIPC", "ref": "Rule 3(3)(g)",
+     "activity": "crisis_plan_review", "every_months": 12, "periodicity": "recommended"},
+    {"id": "audits", "label": "Internal and external information security audits under NCIIPC's audit SOP", "ref": "Rule 3(3)(h)",
+     "activity": "security_audit", "every_months": 12, "per_system": true, "periodicity": "recommended"},
+    {"id": "slas", "label": "IT security service-level agreements with service providers", "ref": "Rule 3(3)(i)",
+     "activity": "sla_review", "every_months": 12, "periodicity": "recommended"},
+    {"id": "csoc_noc", "label": "Cyber Security Operations Centre and Network Operations Centre in place; log backups taken", "ref": "Rule 3(3)(j)-(l)",
+     "activity": "soc_review", "every_months": 12, "periodicity": "recommended"},
+    {"id": "nciipc_info", "label": "Information shared with NCIIPC on every change or on request (rule 4(2) list)", "ref": "Rule 4(2)",
+     "activity": "nciipc_info_shared", "periodicity": "on_change"}
+  ],
+  "notice_elements": []
+}

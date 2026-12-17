@@ -27,10 +27,10 @@ from dpdp.core.errors import Problem
 DEFAULT_ROLE_SCOPES = {
     "dpdp-admin": ["admin"],
     "dpo": ["consent:admin", "rights:admin", "breach:admin", "breach:approve", "lifecycle:admin", "vendor:admin",
-            "inventory:admin", "governance:admin", "governance:approve", "audit:read"],
+            "inventory:admin", "governance:admin", "governance:approve", "security:admin", "audit:read"],
     "privacy-ops": ["consent:admin", "rights:admin", "breach:report", "lifecycle:admin", "vendor:admin", "inventory:admin",
                     "governance:admin"],
-    "security": ["breach:report", "breach:admin", "audit:read"],
+    "security": ["breach:report", "breach:admin", "security:admin", "audit:read"],
     "auditor": ["audit:read"],
 }
 

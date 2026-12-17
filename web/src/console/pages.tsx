@@ -124,10 +124,14 @@ export function Breaches() {
   const list = useLoad(() => api.get("/v1/breaches"));
   const a = useAction();
   const now = new Date().toISOString().slice(0, 16);
-  const [f, setF] = useState({ title: "", detected_at: now, aware_at: now, nature: "unauthorised_access", data_categories: "contact", affected_principals_est: "", data_encrypted: "false", description: "", is_drill: false });
+  const [f, setF] = useState({ title: "", detected_at: now, aware_at: now, nature: "unauthorised_access", data_categories: "contact", affected_principals_est: "", data_encrypted: "false", description: "", is_drill: false, cyber_category: "", protected_systems: "" });
+  const laws = useLoad(() => api.get("/v1/admin/regimes"));
+  const certIn = useLoad(() => (laws.data?.regimes?.includes("cert_in") ? api.get("/v1/regimes/cert_in") : Promise.resolve(null)), [laws.data]);
+  const psys = useLoad(() => (laws.data?.regimes?.includes("it_act_70") ? api.get("/v1/security/protected-systems") : Promise.resolve([])), [laws.data]);
   const create = (e: React.FormEvent) => { e.preventDefault(); a.run(() => api.post("/v1/breaches", { ...f, detected_at: new Date(f.detected_at).toISOString(), aware_at: new Date(f.aware_at).toISOString(),
     data_categories: f.data_categories.split(",").map((s) => s.trim()).filter(Boolean), affected_principals_est: f.affected_principals_est ? Number(f.affected_principals_est) : null,
-    data_encrypted: f.data_encrypted === "true" })).then(list.reload); };
+    data_encrypted: f.data_encrypted === "true", cyber_category: f.cyber_category || null,
+    protected_systems: f.protected_systems ? [f.protected_systems] : [] })).then(list.reload); };
   return (
     <>
       <h2>Personal data breaches</h2>
@@ -151,6 +155,12 @@ export function Breaches() {
             <Field label="Affected principals (estimate)"><input type="number" value={f.affected_principals_est} onChange={(e) => setF({ ...f, affected_principals_est: e.target.value })} /></Field>
             <Field label="Data encrypted?"><select value={f.data_encrypted} onChange={(e) => setF({ ...f, data_encrypted: e.target.value })}><option value="false">No / unknown</option><option value="true">Yes</option></select></Field>
           </div>
+          {(certIn.data || (psys.data && psys.data.length > 0)) && <div className="row">
+            {certIn.data && <Field label="CERT-In incident type (6-hour report)"><select value={f.cyber_category} onChange={(e) => setF({ ...f, cyber_category: e.target.value })}>
+              <option value="">Choose…</option>{certIn.data.incident_categories.map((c: string) => <option key={c} value={c}>{c}</option>)}</select></Field>}
+            {psys.data && psys.data.length > 0 && <Field label="Protected system affected (NCIIPC)"><select value={f.protected_systems} onChange={(e) => setF({ ...f, protected_systems: e.target.value })}>
+              <option value="">None</option>{psys.data.map((s: any) => <option key={s.code} value={s.code}>{s.name}</option>)}</select></Field>}
+          </div>}
           <Field label="What happened"><textarea rows={3} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
           <label className="row" style={{ alignItems: "center", gap: 8, marginBottom: 12 }}><input type="checkbox" checked={f.is_drill} onChange={(e) => setF({ ...f, is_drill: e.target.checked })} style={{ width: "auto" }} />
             This is a drill (runs the full workflow; nothing is sent to principals, the Board or subscribers)</label>
@@ -221,6 +231,7 @@ export function BreachDetail() {
           <button className="secondary" disabled={a.busy} onClick={() => { const until = prompt("Extension requested until (YYYY-MM-DDTHH:MM)"); const reason = until && prompt("Reason for the Board"); if (until && reason) act(() => api.post(`/v1/breaches/${id}/extensions`, { requested_until: new Date(until).toISOString(), reason })); }}>Request extension</button>
           {x.is_drill && <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-drill-report.json`, JSON.stringify(await api.get(`/v1/breaches/${id}/drill-report`), null, 2)))}>Drill report</button>}
           <button className="secondary" disabled={a.busy} onClick={() => { const r = x.clock.detailed_report_sent_at ? "" : prompt("No detailed report filed. Why is this being closed? (at least 20 characters)"); if (r !== null) act(() => api.patch(`/v1/breaches/${id}`, r ? { status: "closed", dismissed_reason: r } : { status: "closed" })); }}>Close incident</button>
+          {x.obligations?.some((o: any) => o.regime === "cert_in") && <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-cert-in-facts.json`, JSON.stringify(await api.get(`/v1/breaches/${id}/cert-in-report`), null, 2)))}>CERT-In report facts</button>}
           <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-evidence.json`, JSON.stringify(await api.get(`/v1/breaches/${id}/evidence-pack`), null, 2)))}>Evidence pack</button>
         </div>
         {x.extensions.map((e: any) => <p key={e.extension_id}>Extension to {fmt(e.requested_until)}: <Badge v={e.board_decision} />
@@ -498,14 +509,113 @@ export function Laws() {
         <h3>{pack.data.name}</h3>
         <p className="muted">Regulator: {pack.data.regulator}. Legal bases: {pack.data.lawful_bases.join(", ")}.{pack.data.honours_gpc ? " Honours Global Privacy Control." : ""}{pack.data.pause_for_clarification ? " The clock can pause while waiting for information." : ""}</p>
         {pack.data.child_age_note && <p className="muted">{pack.data.child_age_note}</p>}
-        <h3>Rights and deadlines</h3>
-        <Table rows={Object.entries(pack.data.rights).map(([k, v]: any) => ({ k, ...v }))} cols={[["Right", (r: any) => r.label], ["Reference", (r: any) => r.ref],
-          ["Deadline", (r: any) => dur(r.deadline)], ["Extension", (r: any) => (r.extension ? `+${dur(r.extension)}` : "—")], ["Acknowledge within", (r: any) => dur(r.ack)]]} />
+        {pack.data.kind === "security" && <>
+          <h3>Controls</h3>
+          <Table rows={pack.data.controls} cols={[["Control", (c: any) => c.label], ["Reference", (c: any) => c.ref],
+            ["How often", (c: any) => c.every_months ? `every ${c.every_months} months${c.periodicity === "recommended" ? " (suggested)" : ""}` : "on every change"]]} />
+          {pack.data.notes && <p className="muted">{pack.data.notes}</p>}
+        </>}
+        {pack.data.kind !== "security" && <h3>Rights and deadlines</h3>}
+        {pack.data.kind !== "security" && <Table rows={Object.entries(pack.data.rights).map(([k, v]: any) => ({ k, ...v }))} cols={[["Right", (r: any) => r.label], ["Reference", (r: any) => r.ref],
+          ["Deadline", (r: any) => dur(r.deadline)], ["Extension", (r: any) => (r.extension ? `+${dur(r.extension)}` : "—")], ["Acknowledge within", (r: any) => dur(r.ack)]]} />}
         <h3>Breach duties</h3>
         <Table rows={pack.data.breach} cols={[["Duty", (b: any) => b.label], ["Reference", (b: any) => b.ref], ["Due", (b: any) => dur(b.due) + (b.due.from && b.due.from !== "aware_at" ? ` after ${b.due.from.replace(/_/g, " ")}` : "")]]} />
-        <h3>Notice checklist</h3>
+        {pack.data.notice_elements.length > 0 && <h3>Notice checklist</h3>}
         <ul>{pack.data.notice_elements.map((n: any) => <li key={n.id}>{n.text} <span className="muted">({n.ref})</span></li>)}</ul>
         <p className="muted">Sources: {pack.data.sources.map((s: string, i: number) => s.startsWith("http") ? <a key={i} href={s} target="_blank" rel="noreferrer">{s} </a> : <span key={i}>{s}. </span>)}</p>
+      </div>}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ cyber security (CERT-In, protected systems)
+const ROLES: [string, string][] = [["cert_in_poc", "CERT-In point of contact"], ["ciso", "CISO"], ["issc_chair", "ISSC chair"], ["it_head", "IT head"],
+  ["financial_advisor", "Financial Advisor"], ["nciipc_rep", "NCIIPC representative"], ["issc_member", "Other ISSC member"]];
+
+export function Security() {
+  const c = useLoad(() => api.get("/v1/security/compliance"));
+  const systems = useLoad(() => api.get("/v1/security/protected-systems"));
+  const a = useAction();
+  const [contact, setContact] = useState({ role: "cert_in_poc", name: "", designation: "", email: "", phone: "" });
+  const [sys, setSys] = useState({ code: "", name: "", notification_ref: "", sector: "" });
+  const [act, setAct] = useState({ activity: "", system_code: "", performed_at: new Date().toISOString().slice(0, 10), summary: "", outcome: "ok", evidence_ref: "" });
+  const [open, setOpen] = useState<string | null>(null);
+  const people = useLoad(() => (open ? api.get(`/v1/security/protected-systems/${open}/personnel`) : Promise.resolve(null)), [open]);
+  const [grant, setGrant] = useState({ person: "", role: "", access_level: "" });
+  const reload = () => { c.reload(); systems.reload(); people.reload(); };
+  if (c.data && c.data.enabled.length === 0) return <><h2>Cyber security</h2><div className="card"><p>Turn on the CERT-In or protected-system rules on the <Link to="/console/laws">Laws page</Link> first.</p></div></>;
+  const controls = (c.data?.packs || []).flatMap((p: any) => p.controls.map((x: any) => ({ ...x, regime: p.regime })));
+  const activities = Array.from(new Set(controls.map((x: any) => x.activity))) as string[];
+  const hasProtected = c.data?.enabled.includes("it_act_70");
+  return (
+    <>
+      <h2>Cyber security: CERT-In and protected systems</h2>
+      <Err msg={a.error || c.error} />
+      <div className="grid">
+        {(c.data?.packs || []).map((p: any) => <div className="stat" key={p.regime}><div className="v">{p.gaps}</div><div className="l">Gaps · {p.regime === "cert_in" ? "CERT-In" : "Protected systems"}</div></div>)}
+        {c.data?.log_retention_days && <div className="stat"><div className="v">{c.data.log_retention_days} days</div><div className="l">Minimum log retention</div></div>}
+        {hasProtected && <div className="stat"><div className="v">{c.data?.personnel_reviews_overdue ?? 0}</div><div className="l">Access grants past yearly review</div></div>}
+      </div>
+      <div className="card" style={{ marginTop: 16 }}>
+        <h3>People the rules require</h3>
+        <Table rows={(c.data?.packs || []).flatMap((p: any) => p.contacts)} cols={[["Role", (r: any) => r.label], ["Reference", (r: any) => r.ref],
+          ["Holder", (r: any) => r.holder ? `${r.holder.name}${r.holder.designation ? `, ${r.holder.designation}` : ""}` : <Badge v="missing" />]]} />
+        <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/security/contacts", contact)).then(() => { setContact({ ...contact, name: "", designation: "", email: "", phone: "" }); reload(); }); }}>
+          <select value={contact.role} onChange={(e) => setContact({ ...contact, role: e.target.value })} style={{ flex: 1 }}>{ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          <input placeholder="Name" required value={contact.name} onChange={(e) => setContact({ ...contact, name: e.target.value })} style={{ flex: 1 }} />
+          <input placeholder="Designation" value={contact.designation} onChange={(e) => setContact({ ...contact, designation: e.target.value })} style={{ flex: 1 }} />
+          <input placeholder="Email" value={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.value })} style={{ flex: 1 }} />
+          <input placeholder="Phone" value={contact.phone} onChange={(e) => setContact({ ...contact, phone: e.target.value })} style={{ flex: 1 }} />
+          <button disabled={a.busy}>Appoint</button>
+        </form>
+      </div>
+      <div className="card">
+        <h3>Controls</h3>
+        <Table rows={controls} cols={[["Control", (x: any) => <>{x.label} <span className="muted">{x.ref}</span></>], ["System", (x: any) => x.system ?? "—"],
+          ["Last done", (x: any) => fmtDate(x.last_done)], ["Next due", (x: any) => x.next_due ? fmtDate(x.next_due) : x.every_months ? "—" : "on change"],
+          ["Status", (x: any) => <Badge v={x.status} label={x.status.replace("_", " ")} />]]} />
+        {c.data?.enabled.includes("cert_in") && <p><button className="secondary" disabled={a.busy} onClick={() => a.run(() => api.post("/v1/security/ntp-check")).then(reload)}>Check clock against NIC/NPL time servers now</button></p>}
+        <h3>Record evidence</h3>
+        <form onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/security/activities", { ...act, system_code: act.system_code || null, evidence_ref: act.evidence_ref || null, performed_at: new Date(act.performed_at).toISOString() })).then(() => { setAct({ ...act, summary: "", evidence_ref: "" }); reload(); }); }}>
+          <div className="row">
+            <Field label="What was done"><select required value={act.activity} onChange={(e) => setAct({ ...act, activity: e.target.value })}><option value="">Choose…</option>{activities.map((v) => <option key={v} value={v}>{v.replace(/_/g, " ")}</option>)}</select></Field>
+            {hasProtected && <Field label="Protected system"><select value={act.system_code} onChange={(e) => setAct({ ...act, system_code: e.target.value })}><option value="">Organisation-wide</option>{(systems.data || []).map((s: any) => <option key={s.code} value={s.code}>{s.name}</option>)}</select></Field>}
+            <Field label="Date"><input type="date" value={act.performed_at} onChange={(e) => setAct({ ...act, performed_at: e.target.value })} /></Field>
+            <Field label="Outcome"><select value={act.outcome} onChange={(e) => setAct({ ...act, outcome: e.target.value })}><option value="ok">ok</option><option value="issues_found">issues found</option><option value="failed">failed</option></select></Field>
+          </div>
+          <div className="row">
+            <Field label="Summary"><input required value={act.summary} onChange={(e) => setAct({ ...act, summary: e.target.value })} /></Field>
+            <Field label="Where the report is kept"><input value={act.evidence_ref} onChange={(e) => setAct({ ...act, evidence_ref: e.target.value })} /></Field>
+          </div>
+          <button disabled={a.busy}>Record</button>
+        </form>
+      </div>
+      {hasProtected && <div className="card">
+        <h3>Protected systems</h3>
+        <Table rows={systems.data} empty="No protected systems recorded." cols={[["Code", (s: any) => <a href="#" onClick={(e) => { e.preventDefault(); setOpen(s.code); }}>{s.code}</a>], ["Name", (s: any) => s.name],
+          ["Notification", (s: any) => s.notification_ref], ["Sector", (s: any) => s.sector ?? "—"], ["Authorised people", (s: any) => s.authorised]]} />
+        <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/security/protected-systems", { ...sys, sector: sys.sector || null })).then(() => { setSys({ code: "", name: "", notification_ref: "", sector: "" }); reload(); }); }}>
+          <input placeholder="code, e.g. core-banking" required value={sys.code} onChange={(e) => setSys({ ...sys, code: e.target.value })} style={{ flex: 1 }} />
+          <input placeholder="Name" required value={sys.name} onChange={(e) => setSys({ ...sys, name: e.target.value })} style={{ flex: 1 }} />
+          <input placeholder="Gazette notification under s.70(1)" required value={sys.notification_ref} onChange={(e) => setSys({ ...sys, notification_ref: e.target.value })} style={{ flex: 2 }} />
+          <input placeholder="Sector" value={sys.sector} onChange={(e) => setSys({ ...sys, sector: e.target.value })} style={{ flex: 1 }} />
+          <button disabled={a.busy}>Add</button>
+        </form>
+        {open && <>
+          <h3>Authorised personnel: {open}</h3>
+          <Table rows={people.data} empty="Nobody authorised yet." cols={[["Person", (p: any) => p.person], ["Role", (p: any) => p.role], ["Access", (p: any) => p.access_level],
+            ["Last reviewed", (p: any) => <>{fmtDate(p.last_reviewed_at)} {p.review_overdue && <Badge v="overdue" />}</>],
+            ["", (p: any) => <button className="danger" disabled={a.busy} onClick={() => confirm(`Revoke ${p.person}'s access?`) && a.run(() => api.post(`/v1/security/protected-systems/${open}/personnel/${p.grant_id}/revoke`)).then(reload)}>Revoke</button>]]} />
+          <div className="row">
+            <button className="secondary" disabled={a.busy || !people.data?.length} onClick={() => { const summary = prompt("Summary of this yearly review (everyone listed is kept; revoke anyone first)"); if (summary) a.run(() => api.post(`/v1/security/protected-systems/${open}/personnel-review`, { keep: (people.data || []).map((p: any) => p.grant_id), summary })).then(reload); }}>Record yearly review</button>
+          </div>
+          <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post(`/v1/security/protected-systems/${open}/personnel`, grant)).then(() => { setGrant({ person: "", role: "", access_level: "" }); reload(); }); }}>
+            <input placeholder="Person" required value={grant.person} onChange={(e) => setGrant({ ...grant, person: e.target.value })} style={{ flex: 1 }} />
+            <input placeholder="Role" required value={grant.role} onChange={(e) => setGrant({ ...grant, role: e.target.value })} style={{ flex: 1 }} />
+            <input placeholder="Access level" required value={grant.access_level} onChange={(e) => setGrant({ ...grant, access_level: e.target.value })} style={{ flex: 1 }} />
+            <button disabled={a.busy}>Authorise</button>
+          </form>
+        </>}
       </div>}
     </>
   );

@@ -1,0 +1,56 @@
+{
+  "code": "cert_in",
+  "kind": "security",
+  "name": "India: CERT-In Directions of 28 April 2022 under section 70B(6) of the IT Act, 2000",
+  "jurisdiction": "IN",
+  "reviewed": "2026-12-17",
+  "regulator": "Indian Computer Emergency Response Team (CERT-In)",
+  "sources": [
+    "https://www.cert-in.org.in",
+    "CERT-In Directions No. 20(3)/2022-CERT-In dated 28 April 2022, and CERT-In FAQs of 18 May 2022",
+    "https://www.internetsociety.org/wp-content/uploads/2022/06/IIB-India-CERT-In-Directions-2022.pdf"
+  ],
+  "lawful_bases": [],
+  "rights": {},
+  "log_retention_days": 180,
+  "ntp_servers": ["samay1.nic.in", "samay2.nic.in", "time.nplindia.org"],
+  "contacts": [
+    {"role": "cert_in_poc", "label": "Point of contact for CERT-In", "ref": "Direction (iii)"}
+  ],
+  "incident_categories": [
+    "Targeted scanning or probing of critical networks or systems",
+    "Compromise of critical systems or information",
+    "Unauthorised access to IT systems or data",
+    "Defacement or intrusion into a website, or insertion of malicious code or links",
+    "Malicious code attacks (virus, worm, trojan, bots, spyware, ransomware, cryptominers)",
+    "Attacks on servers (database, mail, DNS) and network devices (routers)",
+    "Identity theft, spoofing and phishing",
+    "Denial of service (DoS) and distributed denial of service (DDoS)",
+    "Attacks on critical infrastructure, SCADA, operational technology and wireless networks",
+    "Attacks on applications such as e-governance and e-commerce",
+    "Data breach",
+    "Data leak",
+    "Attacks on Internet of Things devices and associated systems, networks, software and servers",
+    "Attacks or incidents affecting digital payment systems",
+    "Attacks through malicious mobile apps",
+    "Fake mobile apps",
+    "Unauthorised access to social media accounts",
+    "Attacks or malicious or suspicious activities affecting cloud computing systems, servers, software or applications",
+    "Attacks or malicious or suspicious activities affecting systems related to big data, blockchain, virtual assets, virtual asset exchanges, custodian wallets, robotics, 3D and 4D printing, additive manufacturing and drones",
+    "Attacks or malicious or suspicious activities affecting systems related to artificial intelligence and machine learning"
+  ],
+  "breach": [
+    {"recipient": "cert_in", "label": "Report the cyber incident to CERT-In within 6 hours of noticing it (send what you know; add details later)",
+     "ref": "Direction (ii), Annexure I", "due": {"hours": 6}, "condition": "annexure_i_incident"}
+  ],
+  "controls": [
+    {"id": "ntp_sync", "label": "ICT systems synchronised to NIC or NPL NTP servers, or a source traceable to them", "ref": "Direction (i)",
+     "activity": "ntp_check", "every_months": 1, "periodicity": "recommended"},
+    {"id": "log_retention", "label": "Logs of all ICT systems enabled and kept for a rolling 180 days, producible to CERT-In", "ref": "Direction (iv)",
+     "activity": "log_retention_check", "every_months": 3, "periodicity": "recommended"},
+    {"id": "poc_current", "label": "CERT-In point of contact designated and its details kept current with CERT-In", "ref": "Direction (iii)",
+     "activity": "poc_confirmed", "every_months": 12, "periodicity": "recommended"}
+  ],
+  "notice_elements": [],
+  "notes": "Service providers of data centres, VPS, cloud and VPN services, and virtual asset service providers, have extra 5-year record-keeping duties under directions (v) to (vii); those records live in your customer systems, not here."
+}

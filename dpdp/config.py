@@ -47,6 +47,10 @@ class Settings:
     grievance_max: timedelta = timedelta(days=90)
     default_dsar_sla: timedelta = field(default_factory=lambda: timedelta(days=int(os.environ.get("DPDP_DSAR_SLA_DAYS", "30"))))
     cm_max_clock_skew: timedelta = timedelta(minutes=5)
+    # CERT-In Directions (i): NIC and NPL time servers, as named in CERT-In's FAQ. Air-gapped sites point this at an
+    # internal server traceable to them.
+    ntp_servers: list[str] = field(default_factory=lambda: [h.strip() for h in os.environ.get(
+        "DPDP_NTP_SERVERS", "samay1.nic.in,samay2.nic.in,time.nplindia.org").split(",") if h.strip()])
     allowed_egress_hosts: tuple[str, ...] = field(default_factory=lambda: tuple(
         h for h in os.environ.get("DPDP_ALLOWED_EGRESS_HOSTS", "").split(",") if h))
 

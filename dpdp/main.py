@@ -27,6 +27,7 @@ from dpdp.modules import (
     privacy,
     registry,
     rights,
+    security,
 )
 
 
@@ -37,7 +38,7 @@ async def lifespan(_: FastAPI):
 
 
 # Zero external telemetry: FastAPI's built-in OpenTelemetry hooks are switched off (our own /metrics stays local).
-app = FastAPI(title="DPDP Compliance Platform", version="1.2.0", lifespan=lifespan,
+app = FastAPI(title="DPDP Compliance Platform", version="1.3.0", lifespan=lifespan,
               telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
               description="Consent, rights, retention, breach and audit controls for the DPDP Act 2023 and DPDP Rules 2025.")
 app.add_exception_handler(Problem, problem_handler)
@@ -96,7 +97,7 @@ def healthz():
 
 
 for r in (admin.router, consent.router, identity.router, rights.router, lifecycle.router, breach.router,
-          registry.router, governance.router, portal.router, platform.router, privacy.router):
+          registry.router, governance.router, portal.router, platform.router, privacy.router, security.router):
     app.include_router(r)
 
 
