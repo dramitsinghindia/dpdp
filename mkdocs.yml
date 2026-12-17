@@ -1,0 +1,78 @@
+site_name: DPDP Compliance Platform
+site_description: Self-hosted compliance platform for India's DPDP Act 2023 and Rules 2025, with GDPR, UK GDPR, CCPA/CPRA, CERT-In and IT Act section 70 packs.
+site_url: https://dramitsinghindia.github.io/dpdp/
+repo_url: https://github.com/dramitsinghindia/dpdp
+repo_name: dpdp
+edit_uri: edit/main/docs/
+copyright: Documentation for the DPDP Compliance Platform. Not legal advice.
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - scheme: default
+      primary: indigo
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - scheme: slate
+      primary: indigo
+      toggle: {icon: material/brightness-4, name: Light mode}
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed: {alternate_style: true}
+plugins:
+  - search
+nav:
+  - Home: index.md
+  - Getting started:
+      - Install: getting-started/install.md
+      - First steps: getting-started/first-steps.md
+      - Configuration: configuration.md
+  - Architecture: architecture.md
+  - Modules:
+      - Consent and notices: modules/consent.md
+      - Identity, children and guardians: modules/identity.md
+      - Rights and grievances: modules/rights.md
+      - Retention and erasure: modules/lifecycle.md
+      - Breaches and incidents: modules/breach.md
+      - Processors, inventory and discovery: modules/registry.md
+      - Governance, SDF and audit: modules/governance.md
+      - Portals: modules/portals.md
+      - Console: modules/console.md
+      - Other privacy laws: modules/privacy-laws.md
+      - Cyber security (CERT-In, s.70): modules/cyber-security.md
+      - SaaS operator: modules/platform.md
+  - Law packs:
+      - How packs work: laws/index.md
+      - DPDP (India): laws/dpdp.md
+      - EU GDPR: laws/gdpr.md
+      - UK GDPR: laws/uk_gdpr.md
+      - CCPA/CPRA (California): laws/ccpa.md
+      - CERT-In Directions: laws/cert_in.md
+      - IT Act s.70 protected systems: laws/it_act_70.md
+  - API:
+      - Using the API: api/index.md
+      - Integration guide: api/integration.md
+      - Webhooks and events: api/webhooks.md
+      - Endpoint reference: api/endpoints.md
+  - Operations: operations.md
+  - Security: security.md
+  - Development and testing: development.md
+  - Legal note: legal.md

@@ -2,6 +2,8 @@
 
 A self-hosted platform that gives a Data Fiduciary the controls and evidence the **Digital Personal Data Protection Act, 2023** and **DPDP Rules, 2025** require: consent and notices, rights and grievances, retention and erasure, breach intimation, processor governance, and audit readiness.
 
+**Documentation: https://dramitsinghindia.github.io/dpdp/** (source in `docs/`).
+
 It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gapped. It ships a web console for the DPO team, a self-service portal for Data Principals, and a vendor attestation portal, all served by the API at `/ui/`.
 
 ## What is in it
