@@ -12,7 +12,18 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from dpdp.core import db
 from dpdp.core.errors import Problem, problem_handler
-from dpdp.modules import admin, breach, consent, governance, identity, lifecycle, portal, registry, rights
+from dpdp.modules import (
+    admin,
+    breach,
+    consent,
+    governance,
+    identity,
+    lifecycle,
+    platform,
+    portal,
+    registry,
+    rights,
+)
 
 
 @asynccontextmanager
@@ -21,7 +32,7 @@ async def lifespan(_: FastAPI):
     db.close_pool()
 
 
-app = FastAPI(title="DPDP Compliance Platform", version="0.1.0", lifespan=lifespan,
+app = FastAPI(title="DPDP Compliance Platform", version="1.0.0", lifespan=lifespan,
               description="Consent, rights, retention, breach and audit controls for the DPDP Act 2023 and DPDP Rules 2025.")
 app.add_exception_handler(Problem, problem_handler)
 
@@ -51,7 +62,7 @@ def healthz():
 
 
 for r in (admin.router, consent.router, identity.router, rights.router, lifecycle.router, breach.router,
-          registry.router, governance.router, portal.router):
+          registry.router, governance.router, portal.router, platform.router):
     app.include_router(r)
 
 

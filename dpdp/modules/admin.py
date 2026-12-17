@@ -4,11 +4,10 @@ from __future__ import annotations
 import secrets
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from dpdp.config import settings
-from dpdp.core import audit, crypto, db
+from dpdp.core import audit, crypto, db, net
 from dpdp.core.auth import Caller, require
 from dpdp.core.errors import Problem
 
@@ -26,6 +25,7 @@ def create_tenant(owner_cur, *, slug: str, legal_name: str, dpo_contact: dict, i
                              RETURNING tenant_id, slug""",
                           (slug, legal_name, crypto.canonical_json(dpo_contact).decode(), is_sdf)).fetchone()
     key = f"dpdp_{secrets.token_urlsafe(32)}"
+    owner_cur.execute("SELECT set_config('app.tenant_id', %s, true)", (str(t["tenant_id"]),))  # FORCE RLS on api_clients
     owner_cur.execute("""INSERT INTO core.api_clients (tenant_id, name, key_hash, scopes) VALUES (%s,'bootstrap-admin',%s,%s)""",
                       (t["tenant_id"], crypto.hash_api_key(key), ["admin"]))
     return t, key
@@ -61,12 +61,7 @@ class SubscriberIn(BaseModel):
 @router.post("/v1/admin/subscribers", status_code=201)
 def create_subscriber(body: SubscriberIn, caller: Caller = Depends(require("admin"))):
     if body.webhook_url:
-        host = body.webhook_url.split("/")[2].split(":")[0] if "://" in body.webhook_url else ""
-        allowed = settings().allowed_egress_hosts
-        if not body.webhook_url.startswith("https://") and settings().env == "production":
-            raise Problem(422, "https_required")
-        if allowed and host not in allowed:
-            raise Problem(422, "egress_not_allowed", f"{host} is not in DPDP_ALLOWED_EGRESS_HOSTS")
+        net.check_url(body.webhook_url, enforce_allowlist=True)
     secret = secrets.token_bytes(32)
     with db.tx(caller.tenant_id, caller.actor) as cur:
         row = cur.execute("""INSERT INTO core.subscribers (tenant_id, code, kind, webhook_url, signing_secret, topics, halt_ack_sla)

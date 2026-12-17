@@ -117,7 +117,7 @@ export function Breaches() {
   const list = useLoad(() => api.get("/v1/breaches"));
   const a = useAction();
   const now = new Date().toISOString().slice(0, 16);
-  const [f, setF] = useState({ title: "", detected_at: now, aware_at: now, nature: "unauthorised_access", data_categories: "contact", affected_principals_est: "", data_encrypted: "false", description: "" });
+  const [f, setF] = useState({ title: "", detected_at: now, aware_at: now, nature: "unauthorised_access", data_categories: "contact", affected_principals_est: "", data_encrypted: "false", description: "", is_drill: false });
   const create = (e: React.FormEvent) => { e.preventDefault(); a.run(() => api.post("/v1/breaches", { ...f, detected_at: new Date(f.detected_at).toISOString(), aware_at: new Date(f.aware_at).toISOString(),
     data_categories: f.data_categories.split(",").map((s) => s.trim()).filter(Boolean), affected_principals_est: f.affected_principals_est ? Number(f.affected_principals_est) : null,
     data_encrypted: f.data_encrypted === "true" })).then(list.reload); };
@@ -125,7 +125,7 @@ export function Breaches() {
     <>
       <h2>Personal data breaches</h2>
       <div className="card"><Table rows={list.data} empty="No incidents recorded." cols={[
-        ["Reference", (b: any) => <Link to={`/console/breaches/${b.incident_id}`}>{b.reference_no}</Link>], ["Title", (b: any) => b.title],
+        ["Reference", (b: any) => <Link to={`/console/breaches/${b.incident_id}`}>{b.reference_no}</Link>], ["Title", (b: any) => <>{b.title} {b.is_drill && <Badge v="drill" />}</>],
         ["Severity", (b: any) => <Badge v={b.severity} />], ["Status", (b: any) => <Badge v={b.status} />],
         ["Aware at", (b: any) => fmt(b.aware_at)], ["Board report due", (b: any) => fmt(b.report_due_effective_at)]]} /></div>
       <div className="card">
@@ -145,7 +145,9 @@ export function Breaches() {
             <Field label="Data encrypted?"><select value={f.data_encrypted} onChange={(e) => setF({ ...f, data_encrypted: e.target.value })}><option value="false">No / unknown</option><option value="true">Yes</option></select></Field>
           </div>
           <Field label="What happened"><textarea rows={3} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
-          <button disabled={a.busy}>Record incident and start clock</button>
+          <label className="row" style={{ alignItems: "center", gap: 8, marginBottom: 12 }}><input type="checkbox" checked={f.is_drill} onChange={(e) => setF({ ...f, is_drill: e.target.checked })} style={{ width: "auto" }} />
+            This is a drill (runs the full workflow; nothing is sent to principals, the Board or subscribers)</label>
+          <button disabled={a.busy}>{f.is_drill ? "Start drill" : "Record incident and start clock"}</button>
         </form>
       </div>
     </>
@@ -154,7 +156,7 @@ export function Breaches() {
 
 const DRAFT_FIELDS: Record<string, string[]> = {
   principals: ["description", "consequences", "mitigation", "safety_steps"],
-  board_initial: ["description", "likely_impact"],
+  board_initial: ["description", "location", "likely_impact"],
   board_detailed: ["facts", "circumstances", "reasons", "mitigation_measures", "findings_on_person_responsible", "remedial_measures"],
 };
 
@@ -170,7 +172,7 @@ export function BreachDetail() {
   const act = (fn: () => Promise<any>) => a.run(fn).then(b.reload);
   return (
     <>
-      <h2>{x.reference_no} · {x.title}</h2>
+      <h2>{x.reference_no} · {x.title} {x.is_drill && <Badge v="drill" />}</h2>
       <Err msg={a.error} />
       <div className="grid">
         <div className="stat"><div className="v">{x.clock.hours_remaining ?? "filed"}</div><div className="l">Hours to detailed report</div></div>
@@ -200,6 +202,8 @@ export function BreachDetail() {
           <button disabled={a.busy} onClick={() => act(() => api.patch(`/v1/breaches/${id}`, Object.fromEntries(Object.entries(patch).filter(([, v]) => v))))}>Save</button>
           <button className="secondary" disabled={a.busy} onClick={() => act(() => api.patch(`/v1/breaches/${id}`, { status: "contained", note: "Contained" }))}>Mark contained</button>
           <button className="secondary" disabled={a.busy} onClick={() => { const until = prompt("Extension requested until (YYYY-MM-DDTHH:MM)"); const reason = until && prompt("Reason for the Board"); if (until && reason) act(() => api.post(`/v1/breaches/${id}/extensions`, { requested_until: new Date(until).toISOString(), reason })); }}>Request extension</button>
+          {x.is_drill && <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-drill-report.json`, JSON.stringify(await api.get(`/v1/breaches/${id}/drill-report`), null, 2)))}>Drill report</button>}
+          <button className="secondary" disabled={a.busy} onClick={() => { const r = x.clock.detailed_report_sent_at ? "" : prompt("No detailed report filed. Why is this being closed? (at least 20 characters)"); if (r !== null) act(() => api.patch(`/v1/breaches/${id}`, r ? { status: "closed", dismissed_reason: r } : { status: "closed" })); }}>Close incident</button>
           <button className="secondary" onClick={() => a.run(async () => download(`${x.reference_no}-evidence.json`, JSON.stringify(await api.get(`/v1/breaches/${id}/evidence-pack`), null, 2)))}>Evidence pack</button>
         </div>
         {x.extensions.map((e: any) => <p key={e.extension_id}>Extension to {fmt(e.requested_until)}: <Badge v={e.board_decision} />
@@ -370,6 +374,43 @@ export function AuditPage() {
         <div className="row"><input placeholder="Filter by action prefix, e.g. consent. or breach." value={action} onChange={(e) => setAction(e.target.value)} style={{ maxWidth: 360 }} /></div>
         <Table rows={ev.data} cols={[["#", (e: any) => e.seq], ["When", (e: any) => fmt(e.occurred_at)], ["Actor", (e: any) => <span className="mono">{e.actor_id}</span>],
           ["Action", (e: any) => e.action], ["Resource", (e: any) => <span className="mono">{e.resource}</span>], ["Outcome", (e: any) => <Badge v={e.outcome === "success" ? "done" : e.outcome} />]]} />
+      </div>
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ governance: algorithms, fairness, SDF audit cycle, free-text scanner
+export function Governance() {
+  const algos = useLoad(() => api.get("/v1/algorithms"));
+  const cycles = useLoad(() => api.get("/v1/sdf/audit-cycles"));
+  const a = useAction();
+  const [text, setText] = useState("");
+  const [scan, setScan] = useState<any>(null);
+  const [prep, setPrep] = useState<any>(null);
+  return (
+    <>
+      <h2>Governance and SDF obligations</h2>
+      <Err msg={a.error || algos.error} />
+      <div className="card"><h3>Algorithm register and fairness tests</h3>
+        <Table rows={algos.data} empty="No algorithms registered (POST /v1/algorithms)." cols={[["Algorithm", (x: any) => x.name], ["Owner", (x: any) => x.owner],
+          ["Last assessed", (x: any) => fmt(x.last_assessed_at)],
+          ["Latest fairness test", (x: any) => x.last_fairness_test ? <><Badge v={x.last_fairness_test.passed ? "passed" : "failed"} /> {x.last_fairness_test.protected_attribute} · {fmt(x.last_fairness_test.run_at)}</> : "never"]]} />
+        <p className="muted">Run tests with <span className="mono">scripts/fairness_check.py</span>: it aggregates predictions per group on your side and sends only counts.</p>
+      </div>
+      <div className="card"><h3>Annual DPIA and audit cycle</h3>
+        <Table rows={cycles.data} empty="Not a Significant Data Fiduciary, or no cycle yet." cols={[["Period", (c: any) => `${c.period_start} to ${c.period_end}`], ["Due", (c: any) => c.due_on],
+          ["Status", (c: any) => <Badge v={c.status} />], ["Auditor", (c: any) => c.auditor ?? "—"], ["Evidence", (c: any) => c.export_sha256 ? <span className="mono">{c.export_sha256.slice(0, 16)}…</span> : "—"],
+          ["", (c: any) => <div className="row">
+            {c.status !== "completed" && <button disabled={a.busy} onClick={() => a.run(() => api.post(`/v1/sdf/audit-cycles/${c.cycle_id}/prepare`)).then((r) => { setPrep(r); cycles.reload(); })}>Prepare evidence</button>}
+            {c.status === "evidence_ready" && <button className="secondary" disabled={a.busy} onClick={() => { const auditor = prompt("Independent data auditor"); const report_ref = auditor && prompt("Auditor report reference"); if (auditor && report_ref) a.run(() => api.post(`/v1/sdf/audit-cycles/${c.cycle_id}/complete`, { auditor, report_ref })).then(cycles.reload); }}>Complete (DPO)</button>}
+          </div>]]} />
+        {prep && <p>Evidence sealed: <span className="mono">{prep.evidence.sha256.slice(0, 24)}…</span>. Annual DPIA questions still open: {prep.dpia.unanswered.join(", ") || "none"}.</p>}
+      </div>
+      <div className="card"><h3>Free-text personal data scanner</h3>
+        <p className="muted">Paste a ticket, note or chat log to see the personal data in it and get a redacted copy. Nothing is stored.</p>
+        <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="row" style={{ marginTop: 8 }}><button disabled={a.busy || !text} onClick={() => a.run(() => api.post("/v1/inventory/classify-text", { text, redact: true })).then(setScan)}>Scan</button></div>
+        {scan && <><p>Found: {scan.types.join(", ") || "nothing"}</p><pre className="mono" style={{ whiteSpace: "pre-wrap" }}>{scan.redacted}</pre></>}
       </div>
     </>
   );

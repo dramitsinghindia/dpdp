@@ -55,8 +55,29 @@ def _api_key(key: str) -> Caller:
     with db.unscoped() as cur:
         row = cur.execute("SELECT * FROM core.authenticate(%s)", (crypto.hash_api_key(key),)).fetchone()
     if not row:
-        raise Problem(401, "unauthenticated", "unknown or inactive API key")
+        raise Problem(401, "unauthenticated", "unknown or inactive API key, or the tenant is suspended")
+    _rate_limit(row["tenant_id"], row["rate_limit_per_min"])
     return Caller(row["client_id"], row["tenant_id"], row["name"], frozenset(row["scopes"]))
+
+
+# Per-tenant request budget set by the platform operator (SaaS profile). Counted per API process in one-minute
+# windows; with N replicas the effective ceiling is N times the limit, so set it with that in mind.
+_windows: dict = {}
+
+
+def _rate_limit(tenant_id, limit: int | None) -> None:
+    if not limit:
+        return
+    window = int(time.time() // 60)
+    key = (tenant_id, window)
+    n = _windows.get(key, 0) + 1
+    _windows[key] = n
+    if len(_windows) > 10_000:
+        for k in [k for k in _windows if k[1] < window]:
+            _windows.pop(k, None)
+    if n > limit:
+        raise Problem(429, "rate_limited", f"tenant limit of {limit} requests a minute reached",
+                      headers={"Retry-After": str(60 - int(time.time()) % 60)})
 
 
 @lru_cache(maxsize=4)
@@ -86,7 +107,7 @@ def _oidc(token: str) -> Caller:
                             audience=os.environ.get("DPDP_OIDC_AUDIENCE", "dpdp-platform"),
                             options={"require": ["exp", "iat", "sub"]})
     except Exception as e:  # noqa: BLE001
-        raise Problem(401, "invalid_token", str(e)[:120])
+        raise Problem(401, "invalid_token", str(e)[:120]) from None
     if os.environ.get("DPDP_OIDC_REQUIRE_MFA", "true").lower() == "true":
         amr = set(claims.get("amr") or [])
         ok_acr = {a for a in os.environ.get("DPDP_OIDC_MFA_ACR", "mfa,2,urn:mace:incommon:iap:silver").split(",") if a}
@@ -96,7 +117,9 @@ def _oidc(token: str) -> Caller:
     with db.unscoped() as cur:
         tid = cur.execute("SELECT core.tenant_by_slug(%s) AS t", (slug,)).fetchone()["t"] if slug else None
     if not tid:
-        raise Problem(403, "no_tenant", "token carries no known tenant")
+        raise Problem(403, "no_tenant", "token carries no known or active tenant")
+    with db.unscoped() as cur:
+        _rate_limit(tid, cur.execute("SELECT core.tenant_rate_limit(%s) AS r", (tid,)).fetchone()["r"])
     roles = set(claims.get("roles") or []) | set((claims.get("realm_access") or {}).get("roles") or [])
     mapping = json.loads(os.environ.get("DPDP_ROLE_SCOPES", "null")) or DEFAULT_ROLE_SCOPES
     scopes = frozenset(s for r in roles for s in mapping.get(r, []))
@@ -155,7 +178,7 @@ def principal_session(authorization: str | None = Header(default=None)) -> Princ
     try:
         claims = crypto.verify_compact(authorization.split(" ", 1)[1].strip())
     except Exception:  # noqa: BLE001
-        raise Problem(401, "invalid_session")
+        raise Problem(401, "invalid_session") from None
     if claims.get("typ") != "principal" or claims.get("exp", 0) < time.time():
         raise Problem(401, "session_expired")
     return PrincipalSession(uuid.UUID(claims["tid"]), claims["pt"], claims["sid"])

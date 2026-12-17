@@ -11,12 +11,10 @@ import json
 import logging
 import time
 import urllib.error
-import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-from dpdp.config import settings
-from dpdp.core import audit, channels, crypto, db, events, worm
-from dpdp.modules import breach, consent, identity, lifecycle, rights
+from dpdp.core import audit, channels, crypto, db, events, net, worm
+from dpdp.modules import breach, consent, governance, lifecycle, rights
 
 log = logging.getLogger("dpdp.worker")
 MAJORITY_GRACE = timedelta(days=30)
@@ -24,7 +22,7 @@ MAJORITY_GRACE = timedelta(days=30)
 
 def tenants() -> list:
     with db.unscoped() as cur:
-        return [r["tenant_id"] for r in cur.execute("SELECT tenant_id FROM core.tenants")]
+        return [r["t"] for r in cur.execute("SELECT core.active_tenant_ids() AS t")]
 
 
 def run_timers(tid, now: datetime) -> int:
@@ -32,16 +30,24 @@ def run_timers(tid, now: datetime) -> int:
     with db.tx(tid, "worker") as cur:
         for t in events.due_timers(cur, tid, now):
             kind, ref = t["kind"], t["ref_id"]
-            if kind == "erasure.execute":
-                lifecycle.fire_erasure_timer(cur, tid, ref)
-            elif kind == "dsar.sla":
-                rights.fire_sla(cur, tid, ref, t["payload"].get("mark", "breached"))
-            elif kind == "breach.reminder":
-                breach.fire_reminder(cur, tid, ref, int(t["payload"].get("hours_left", 0)))
-            elif kind == "majority.lapse":
-                _lapse_guardian_consents(cur, tid, t["payload"]["principal_token"])
-            events.mark_fired(cur, t["timer_id"])
-            n += 1
+            try:
+                with cur.connection.transaction():  # savepoint: one bad timer must not block the rest
+                    if kind == "erasure.execute":
+                        lifecycle.fire_erasure_timer(cur, tid, ref)
+                    elif kind == "dsar.sla":
+                        rights.fire_sla(cur, tid, ref, t["payload"].get("mark", "breached"))
+                    elif kind == "breach.reminder":
+                        breach.fire_reminder(cur, tid, ref, int(t["payload"].get("hours_left", 0)))
+                    elif kind == "majority.lapse":
+                        _lapse_guardian_consents(cur, tid, t["payload"]["principal_token"])
+                    elif kind == "sdf.audit":
+                        governance.fire_sdf_reminder(cur, tid, ref, int(t["payload"].get("days_left", 0)))
+                    else:
+                        log.warning("unknown timer kind %s (%s)", kind, t["timer_id"])
+                    events.mark_fired(cur, t["timer_id"])
+                    n += 1
+            except Exception:  # noqa: BLE001
+                log.exception("timer %s (%s) failed; it will be retried", t["timer_id"], kind)
     return n
 
 
@@ -53,7 +59,7 @@ def _lapse_guardian_consents(cur, tid, token: str) -> None:
                        (tid, token)).fetchall()
     for p in rows:
         consent.append_artifact(cur, tid, principal_token=token, purpose=p, status="expired", locale="en-IN",
-                                source="system", captured_via="majority_job", occurred_at=datetime.now(timezone.utc),
+                                source="system", captured_via="majority_job", occurred_at=datetime.now(UTC),
                                 actor="worker")
 
 
@@ -87,8 +93,8 @@ def run_sweeps(tid, now: datetime) -> dict:
 
 
 def _post(url: str, body: bytes, headers: dict) -> None:
-    req = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json", **headers})
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 - URL comes from registered subscribers
+    with net.request(url, method="POST", data=body, headers={"Content-Type": "application/json", **headers},
+                     enforce_allowlist=True, require_https=None) as resp:
         if resp.status >= 300:
             raise urllib.error.HTTPError(url, resp.status, "non-2xx", resp.headers, None)
 
@@ -96,7 +102,7 @@ def _post(url: str, body: bytes, headers: dict) -> None:
 def run_deliveries(tid, now: datetime, sender=_post) -> dict:
     sent = failed = 0
     with db.tx(tid, "worker") as cur:
-        rows = cur.execute("""SELECT d.*, s.webhook_url, s.signing_secret, s.code, o.payload
+        rows = cur.execute("""SELECT d.*, s.webhook_url, s.signing_secret, s.code, o.payload, o.created_at AS event_created_at
                               FROM core.deliveries d JOIN core.subscribers s USING (subscriber_id)
                               JOIN core.outbox o USING (event_id)
                               WHERE d.tenant_id=%s AND d.status IN ('pending','failed') AND d.next_attempt_at <= %s
@@ -114,7 +120,8 @@ def run_deliveries(tid, now: datetime, sender=_post) -> dict:
                 sent += 1
             except Exception as e:  # noqa: BLE001
                 attempts = d["attempts"] + 1
-                dead = now - d["next_attempt_at"] > timedelta(hours=24) and attempts > 10
+                # give up after 24 hours of retries (and at least 10 attempts); the DPO console lists dead deliveries
+                dead = now - d["event_created_at"] > timedelta(hours=24) and attempts >= 10
                 cur.execute("""UPDATE core.deliveries SET status=%s, attempts=%s, last_error=%s, next_attempt_at=%s
                                WHERE delivery_id=%s""",
                             ("dead" if dead else "failed", attempts, str(e)[:500], now + events.backoff(attempts),
@@ -132,19 +139,29 @@ def run_checkpoint(tid) -> dict | None:
         return cp
 
 
+def run_sdf(tid, now: datetime) -> str | None:
+    with db.tx(tid, "worker") as cur:
+        c = governance.ensure_sdf_cycle(cur, tid, now.date())
+        return str(c["cycle_id"]) if c else None
+
+
 def run_notifications(tid, now: datetime) -> dict:
     with db.tx(tid, "worker") as cur:
         return channels.drain(cur, tid, now)
 
 
 def run_once(now: datetime | None = None, checkpoint: bool = True, sender=_post) -> dict:
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     report = {}
     for tid in tenants():
-        r = {"timers": run_timers(tid, now), "majority": run_majority(tid, now), **run_sweeps(tid, now),
-             **run_deliveries(tid, now, sender), **run_notifications(tid, now)}
-        if checkpoint:
-            r["checkpoint"] = run_checkpoint(tid)
+        try:  # one tenant's failure must not stop the others
+            r = {"timers": run_timers(tid, now), "majority": run_majority(tid, now), **run_sweeps(tid, now),
+                 **run_deliveries(tid, now, sender), **run_notifications(tid, now), "sdf_cycle": run_sdf(tid, now)}
+            if checkpoint:
+                r["checkpoint"] = run_checkpoint(tid)
+        except Exception as e:  # noqa: BLE001
+            log.exception("worker pass failed for tenant %s", tid)
+            r = {"error": str(e)[:300]}
         report[str(tid)] = r
     return report
 

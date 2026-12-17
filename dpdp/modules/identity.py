@@ -55,7 +55,7 @@ def by_contact(cur: Cursor, tenant_id, identifier: str) -> dict | None:
         h, col = crypto.lookup_hash(key, identifier.strip().lower()), "email_hash"
     else:
         h, col = crypto.lookup_hash(key, normalise_mobile(identifier)), "mobile_hash"
-    return cur.execute(f"SELECT * FROM identity.principals WHERE tenant_id=%s AND {col}=%s AND erased_at IS NULL "
+    return cur.execute(f"SELECT * FROM identity.principals WHERE tenant_id=%s AND {col}=%s AND erased_at IS NULL "  # nosec B608
                        "ORDER BY created_at LIMIT 1", (tenant_id, h)).fetchone()
 
 
@@ -73,18 +73,32 @@ def get_or_create(cur: Cursor, tenant_id, principal_ref: str, *, dob: date | Non
             params += [crypto.encrypt_json(tenant_id, contact), eh, mh]
         if updates:
             existing = cur.execute(
-                f"UPDATE identity.principals SET {', '.join(updates)} WHERE tenant_id=%s AND principal_token=%s RETURNING *",
+                f"UPDATE identity.principals SET {', '.join(updates)} WHERE tenant_id=%s AND principal_token=%s RETURNING *",  # nosec B608
                 (*params, tenant_id, existing["principal_token"])).fetchone()
         return existing
+    _check_principal_quota(cur, tenant_id)
     is_minor = bool(dob and age_on(dob) < 18)
-    return cur.execute(
+    row = cur.execute(
         """INSERT INTO identity.principals (tenant_id, principal_token, ref_hash, ref_ciphertext, contact_ciphertext,
                                             preferred_locale, date_of_birth, is_minor, guardian_state, email_hash, mobile_hash)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           ON CONFLICT (tenant_id, ref_hash) DO NOTHING RETURNING *""",
         (tenant_id, crypto.new_token("pt"), crypto.lookup_hash(_tenant_key(cur, tenant_id), principal_ref),
          crypto.encrypt(tenant_id, principal_ref.encode()),
          crypto.encrypt_json(tenant_id, contact) if contact else None, locale, dob, is_minor,
          "pending" if is_minor else "not_required", eh, mh)).fetchone()
+    if row is None:  # a concurrent request created the same principal first
+        return get_or_create(cur, tenant_id, principal_ref, dob=dob, contact=contact, locale=locale)
+    return row
+
+
+def _check_principal_quota(cur: Cursor, tenant_id) -> None:
+    t = cur.execute("SELECT max_principals FROM core.tenants WHERE tenant_id=%s", (tenant_id,)).fetchone()
+    if t and t["max_principals"]:
+        n = cur.execute("SELECT count(*) AS n FROM identity.principals WHERE tenant_id=%s AND erased_at IS NULL",
+                        (tenant_id,)).fetchone()["n"]
+        if n >= t["max_principals"]:
+            raise Problem(429, "principal_quota_exceeded", "this tenant's plan allows no more Data Principals")
 
 
 def touch_activity(cur: Cursor, tenant_id, token: str) -> None:

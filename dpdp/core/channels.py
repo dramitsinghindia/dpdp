@@ -16,8 +16,7 @@ import json
 import os
 import smtplib
 import ssl
-import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Protocol
@@ -72,19 +71,19 @@ class HttpSmsChannel:
         for k, v in {"to": to, "sender": self.sender, "text": json.dumps(text)[1:-1],
                      "template_id": self.dlt.get(template, "")}.items():
             payload = payload.replace("{" + k + "}", v)
-        req = urllib.request.Request(self.url, data=payload.encode(), method="POST", headers=self.headers)
-        with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - operator-configured gateway
+        from dpdp.core import net
+        with net.request(self.url, method="POST", data=payload.encode(), headers=self.headers) as r:
             return f"sms:{r.status}:{r.read(200).decode(errors='replace')}"
 
 
 class FileOutboxChannel:
     def __init__(self, kind: str):
-        self.dir = Path(os.environ.get("DPDP_OUTBOX_DIR", "/tmp/dpdp-outbox"))
+        self.dir = Path(os.environ.get("DPDP_OUTBOX_DIR", "/tmp/dpdp-outbox"))  # noqa: S108  # nosec B108
         self.kind = kind
 
     def send(self, to, subject, body, template, locale) -> str:
         self.dir.mkdir(parents=True, exist_ok=True)
-        name = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}-{self.kind}-{template}.json"
+        name = f"{datetime.now(UTC):%Y%m%dT%H%M%S%f}-{self.kind}-{template}.json"
         (self.dir / name).write_text(json.dumps({"channel": self.kind, "to": to, "subject": subject, "body": body,
                                                  "template": template, "locale": locale}, ensure_ascii=False))
         return f"file:{name}"
@@ -120,7 +119,7 @@ def send_now(kind: str, to: str, subject: str, body: str, template: str, locale:
 def drain(cur, tenant_id, now: datetime | None = None, limit: int = 200) -> dict:
     """Deliver queued principal messages. Contact details are decrypted only here."""
     from dpdp.modules import identity
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     sent = failed = skipped = 0
     rows = cur.execute("""SELECT * FROM notify.messages WHERE tenant_id=%s AND status IN ('queued','failed')
                           AND next_attempt_at <= %s ORDER BY created_at LIMIT %s FOR UPDATE SKIP LOCKED""",

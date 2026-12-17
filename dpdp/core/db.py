@@ -5,9 +5,10 @@ with SET LOCAL semantics, so PostgreSQL row-level security scopes every query to
 """
 from __future__ import annotations
 
+import os
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 from psycopg import Cursor
 from psycopg.rows import dict_row
@@ -21,7 +22,7 @@ _pool: ConnectionPool | None = None
 def pool() -> ConnectionPool:
     global _pool
     if _pool is None:
-        _pool = ConnectionPool(settings().database_url, min_size=1, max_size=10, open=True,
+        _pool = ConnectionPool(settings().database_url, min_size=1, max_size=int(os.environ.get("DPDP_DB_POOL_MAX", "10")), open=True,
                                kwargs={"row_factory": dict_row})
     return _pool
 

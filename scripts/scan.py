@@ -49,9 +49,12 @@ def main() -> None:
         print(json.dumps(f, indent=2))
         return
     body = json.dumps({"system_code": a.system, "scan_run_id": str(uuid.uuid4()), "findings": f}).encode()
-    req = urllib.request.Request(f"{a.platform.rstrip('/')}/v1/inventory/scan-findings", data=body, method="POST",
-                                 headers={"Authorization": f"Bearer {a.api_key}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310
+    if not a.platform.startswith(("https://", "http://")):
+        sys.exit("--platform must be an http(s) URL")
+    req = urllib.request.Request(  # noqa: S310 - scheme checked above
+        f"{a.platform.rstrip('/')}/v1/inventory/scan-findings", data=body, method="POST",
+        headers={"Authorization": f"Bearer {a.api_key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310  # nosec B310
         print(r.read().decode())
 
 

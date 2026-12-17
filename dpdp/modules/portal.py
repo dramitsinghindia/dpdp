@@ -8,13 +8,13 @@ as a verified guardian for a child.
 from __future__ import annotations
 
 import hmac
+import logging
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from pydantic import BaseModel, Field
 
 from dpdp.core import audit, channels, crypto, db, notify
@@ -23,6 +23,7 @@ from dpdp.core.errors import Problem
 from dpdp.modules import consent, identity, rights, verifiers
 
 router = APIRouter(tags=["portal"])
+log = logging.getLogger("dpdp.portal")
 
 OTP_TTL = timedelta(minutes=10)
 OTP_MAX_ATTEMPTS = 5
@@ -54,26 +55,34 @@ class LoginStart(BaseModel):
     identifier: str = Field(min_length=5, max_length=254, description="email or mobile number given to the fiduciary")
 
 
+def _send_otp(kind: str, to: str, subject: str, text: str, locale: str) -> None:
+    try:
+        channels.send_now(kind, to, subject, text, "otp", locale)
+    except Exception:  # noqa: BLE001 - never reveal delivery failures (or account existence) to the caller
+        log.exception("OTP delivery failed")
+
+
 @router.post("/v1/portal/{slug}/login/start")
-def login_start(slug: str, body: LoginStart):
+def login_start(slug: str, body: LoginStart, background: BackgroundTasks):
     tid = _tenant(slug)
     challenge_id = uuid.uuid4()
     with db.tx(tid, "portal") as cur:
         p = identity.by_contact(cur, tid, body.identifier)
-        if p:
-            recent = cur.execute("""SELECT count(*) AS n FROM identity.otp_challenges WHERE tenant_id=%s AND principal_token=%s
-                                    AND created_at > now() - interval '1 hour'""", (tid, p["principal_token"])).fetchone()["n"]
-            if recent >= OTP_RATE:
-                raise Problem(429, "too_many_codes", "try again later")
+        recent = cur.execute("""SELECT count(*) AS n FROM identity.otp_challenges WHERE tenant_id=%s AND principal_token=%s
+                                AND created_at > now() - interval '1 hour'""",
+                             (tid, p["principal_token"])).fetchone()["n"] if p else 0
+        # Over the hourly limit: silently send nothing, so the answer never differs for known identifiers.
+        if p and recent < OTP_RATE:
             code = f"{secrets.randbelow(10**6):06d}"
             kind = "email" if "@" in body.identifier else "sms"
             cur.execute("""INSERT INTO identity.otp_challenges (challenge_id, tenant_id, principal_token, channel, code_hash,
                                                                 expires_at) VALUES (%s,%s,%s,%s,%s,%s)""",
                         (challenge_id, tid, p["principal_token"], kind,
-                         crypto.sha256(f"{challenge_id}:{code}".encode()), datetime.now(timezone.utc) + OTP_TTL))
+                         crypto.sha256(f"{challenge_id}:{code}".encode()), datetime.now(UTC) + OTP_TTL))
             org = cur.execute("SELECT legal_name FROM core.tenants WHERE tenant_id=%s", (tid,)).fetchone()["legal_name"]
             rendered, used = notify.render("otp", p["preferred_locale"], {"org": org, "code": code})
-            channels.send_now(kind, body.identifier.strip(), rendered["subject"], rendered["body"], "otp", used)
+            # Sent after the response, so response time does not reveal whether the identifier is known.
+            background.add_task(_send_otp, kind, body.identifier.strip(), rendered["subject"], rendered["body"], used)
             audit.record(cur, tid, actor_type="principal", actor_id=f"principal:{p['principal_token']}",
                          action="portal.otp.sent", resource=f"principal:{p['principal_token']}", details={"channel": kind})
     # Same answer whether or not the identifier is known: no account enumeration.
@@ -92,7 +101,7 @@ def login_verify(slug: str, body: LoginVerify):
     with db.tx(tid, "portal") as cur:
         ch = cur.execute("""SELECT * FROM identity.otp_challenges WHERE challenge_id=%s AND tenant_id=%s FOR UPDATE""",
                          (body.challenge_id, tid)).fetchone()
-        if not ch or ch["consumed_at"] or ch["expires_at"] < datetime.now(timezone.utc) or ch["attempts"] >= OTP_MAX_ATTEMPTS:
+        if not ch or ch["consumed_at"] or ch["expires_at"] < datetime.now(UTC) or ch["attempts"] >= OTP_MAX_ATTEMPTS:
             raise Problem(401, "invalid_code")
         ok = hmac.compare_digest(bytes(ch["code_hash"]), crypto.sha256(f"{body.challenge_id}:{body.code}".encode()))
         cur.execute("UPDATE identity.otp_challenges SET attempts=attempts+1, consumed_at=CASE WHEN %s THEN now() END "
@@ -192,7 +201,7 @@ def my_grant(slug: str, body: GrantIn, s: PrincipalSession = Depends(principal_s
             if not item:
                 raise Problem(422, "purpose_not_in_notice", code)
             art = consent.append_artifact(cur, tid, principal_token=target, purpose=p, status="granted", locale=body.locale,
-                                          source=source, captured_via="portal", occurred_at=datetime.now(timezone.utc),
+                                          source=source, captured_via="portal", occurred_at=datetime.now(UTC),
                                           actor=s.actor, notice_version_id=nv["notice_version_id"],
                                           notice_item_hash=bytes(item["item_hash"]), guardian_token=gtoken,
                                           guardian_verification_id=ver_id)
@@ -255,7 +264,7 @@ def guardian_verify(slug: str, body: GuardianStart, s: PrincipalSession = Depend
         cur.execute("""INSERT INTO identity.verification_sessions (state, tenant_id, guardian_token, child_token, relationship,
                                                                    method, expires_at) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                     (state, tid, s.principal_token, child["principal_token"], body.relationship, v.method,
-                     datetime.now(timezone.utc) + timedelta(minutes=15)))
+                     datetime.now(UTC) + timedelta(minutes=15)))
     if body.method == "virtual_token":
         return _finish_verification(state, v.complete({"token": body.token or ""}))
     return {"redirect_url": v.start(state), "state": state}

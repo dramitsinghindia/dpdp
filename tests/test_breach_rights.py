@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from conftest import consent_body
 
@@ -8,7 +8,7 @@ def test_breach_lifecycle(seeded):
     api = seeded
     api.post("/v1/consent", json=consent_body(api, ref="victim_1"))
     api.post("/v1/consent", json=consent_body(api, ref="victim_2"))
-    aware = datetime.now(timezone.utc) - timedelta(hours=1)
+    aware = datetime.now(UTC) - timedelta(hours=1)
     r = api.post("/v1/breaches", json={
         "title": "Exposed S3 bucket", "detected_at": aware.isoformat(), "aware_at": aware.isoformat(),
         "nature": "unauthorised_disclosure", "data_categories": ["contact", "financial"],
@@ -50,7 +50,7 @@ def test_breach_lifecycle(seeded):
              json={"decision": "granted", "granted_until": (aware + timedelta(hours=120)).isoformat()})
     assert api.get(f"/v1/breaches/{iid}").json()["clock"]["hours_remaining"] > 100
 
-    worker.run_once(datetime.now(timezone.utc) + timedelta(hours=200), checkpoint=False, sender=lambda *a: None)
+    worker.run_once(datetime.now(UTC) + timedelta(hours=200), checkpoint=False, sender=lambda *a: None)
     reminders = api.get("/v1/audit/events", params={"action": "breach.reminder"}).json()
     assert len(reminders) == 4
     pack = api.get(f"/v1/breaches/{iid}/evidence-pack").json()

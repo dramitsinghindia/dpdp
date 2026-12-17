@@ -1,7 +1,6 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import psycopg
-
 from conftest import OWNER_DSN, consent_body
 
 
@@ -33,7 +32,7 @@ def test_dsar_erasure_with_statutory_override_and_processor(seeded):
     for t in plan["plan"]:
         if t["status"] == "sent":
             ok = api.post("/v1/erasure/receipts", json={"task_id": t["task_id"], "result": "erased", "records_affected": 1,
-                                                       "completed_at": datetime.now(timezone.utc).isoformat()})
+                                                       "completed_at": datetime.now(UTC).isoformat()})
             assert ok.status_code == 200, ok.text
     final = api.get(f"/v1/erasure/cascade/{cid}").json()
     assert final["status"] == "partially_completed"
@@ -77,7 +76,7 @@ def test_inactivity_48h_notice_then_erase_or_cancel(seeded):
     api.post("/v1/consent", json=consent_body(api, ref="sleepy"))
     api.post("/v1/consent", json=consent_body(api, ref="returns"))
     _age_principal(api.tenant_id, 3 * 365 + 5)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rep = worker.run_once(now, checkpoint=False, sender=lambda *a: None)[str(api.tenant_id)]
     assert rep["inactivity_notices"] == 2
     msgs = api.get("/v1/audit/events", params={"action": "erasure.pre_notice.sent"}).json()

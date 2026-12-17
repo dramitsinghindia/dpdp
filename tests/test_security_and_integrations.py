@@ -1,11 +1,11 @@
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
-
 from conftest import APP_DSN, OWNER_DSN, consent_body
+
 from dpdp.core import crypto
 
 
@@ -73,7 +73,7 @@ def test_pii_never_stored_in_clear(seeded):
 
 def _cm_post(api, body: dict, secret_hex: str, ts: str | None = None):
     raw = json.dumps(body).encode()
-    ts = ts or datetime.now(timezone.utc).isoformat()
+    ts = ts or datetime.now(UTC).isoformat()
     sig = crypto.hmac_signature(bytes.fromhex(secret_hex), ts, raw)
     return api.c.post(f"/v1/integrations/{api.slug}/consent-managers/cm-one/events", content=raw,
                       headers={"X-CM-Signature": sig, "X-CM-Timestamp": ts, "Content-Type": "application/json"})
@@ -86,7 +86,7 @@ def test_consent_manager_webhook(seeded):
     api.post("/v1/consent", json=consent_body(api, ref="cm_user"))
     ev = {"event_id": "evt_1", "event_type": "consent.withdrawn", "cm_artifact_ref": "cmart_1", "cm_sequence": 5,
           "principal": {"fiduciary_principal_ref": "cm_user"}, "purposes": ["marketing_email"],
-          "occurred_at": datetime.now(timezone.utc).isoformat()}
+          "occurred_at": datetime.now(UTC).isoformat()}
     r = _cm_post(api, ev, secret)
     assert r.status_code == 202 and r.json()["status"] == "applied", r.text
     assert _cm_post(api, ev, secret).json()["status"] == "duplicate"

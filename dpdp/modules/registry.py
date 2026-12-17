@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import json
-import uuid
 import secrets
-from datetime import date, datetime, timedelta, timezone
+import uuid
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends
@@ -102,7 +102,7 @@ def start_campaign(body: AttestationCampaignIn, caller: Caller = Depends(require
                                                              token_expires_at)
                            VALUES (%s,%s,%s,%s,%s,%s)""",
                         (caller.tenant_id, p["processor_id"], body.campaign, body.due_on,
-                         crypto.sha256(token.encode()), datetime.combine(body.due_on, datetime.min.time(), timezone.utc)
+                         crypto.sha256(token.encode()), datetime.combine(body.due_on, datetime.min.time(), UTC)
                          + timedelta(days=14)))
             links.append({"processor": p["code"], "url": f"{settings().public_base_url}/ui/vendor/{token}"})
             n += 1
@@ -266,6 +266,20 @@ def ingest_findings(body: FindingsIn, caller: Caller = Depends(require("inventor
 def classify(body: dict, caller: Caller = Depends(require("inventory:admin", "inventory:scan"))):
     """Classify sample values in memory; nothing is stored."""
     return {"column": body.get("column", ""), "findings": discovery.classify_column(body.get("column", ""), body.get("samples", []))}
+
+
+class TextIn(BaseModel):
+    text: str = Field(max_length=100_000)
+    redact: bool = True
+
+
+@router.post("/v1/inventory/classify-text")
+def classify_free_text(body: TextIn, caller: Caller = Depends(require("inventory:admin", "inventory:scan", "rights:admin"))):
+    """Find personal data in free text (tickets, notes, chat logs) and optionally return a redacted copy, for example
+    before sharing an access-request export. Nothing is stored."""
+    spans = discovery.classify_text(body.text)
+    return {"findings": spans, "types": sorted({e["pii_type"] for e in spans}),
+            "redacted": discovery.redact(body.text, spans) if body.redact else None}
 
 
 @router.get("/v1/inventory/lineage")

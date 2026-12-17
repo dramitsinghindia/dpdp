@@ -1,6 +1,6 @@
 image:
   repository: harbor.internal.example.in/dpdp/dpdp-platform   # air-gapped: mirror into your registry
-  tag: "0.1.0"
+  tag: "1.0.0"
   pullPolicy: IfNotPresent
 
 deploymentProfile: sovereign   # sovereign | airgapped | saas
@@ -26,6 +26,7 @@ config:
   DPDP_PUBLIC_BASE_URL: https://privacy.example.in
   DPDP_ALLOWED_EGRESS_HOSTS: "cm.example.in,hooks.mailer.example.in"
   DPDP_DSAR_SLA_DAYS: "30"
+  # DPDP_OPERATOR_TOKEN_SHA256: ""   # SaaS profile: enables /v1/platform (store only the hash)
   DPDP_OUTBOX_DIR: /tmp/dpdp-outbox
   # --- keys: env | vault | pkcs11
   DPDP_KMS_PROVIDER: vault

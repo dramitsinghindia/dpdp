@@ -14,7 +14,7 @@ import random
 import statistics
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 
@@ -27,7 +27,7 @@ async def seed(c: httpx.AsyncClient, a) -> None:
         r = await c.post("/v1/consent", json={
             "principal_ref": f"loadtest_{i}",
             "notice": {"code": a.notice, "version": a.notice_version, "content_hash": notice["content_hash"]},
-            "locale": "en-IN", "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "locale": "en-IN", "occurred_at": datetime.now(UTC).isoformat(),
             "decisions": [{"purpose": a.purpose, "status": "granted"}], "evidence": {"ui_action": "loadtest"}})
         if r.status_code >= 300:
             sys.exit(f"seed failed: {r.status_code} {r.text}")
@@ -35,7 +35,7 @@ async def seed(c: httpx.AsyncClient, a) -> None:
 
 async def worker(c: httpx.AsyncClient, a, stop: float, lat: list[float], errors: list[int]) -> None:
     while time.perf_counter() < stop:
-        params = {"principal_ref": f"loadtest_{random.randrange(a.principals)}", "purpose": a.purpose}
+        params = {"principal_ref": f"loadtest_{random.randrange(a.principals)}", "purpose": a.purpose}  # noqa: S311
         t0 = time.perf_counter()
         try:
             r = await c.get("/v1/consent/verify", params=params)

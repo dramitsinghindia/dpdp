@@ -52,6 +52,7 @@ services:
   worker:
     build: .
     command: ["python", "-m", "dpdp.worker", "--interval", "30"]
+    healthcheck: { disable: true }   # no HTTP server in the worker
     environment: *appenv
     depends_on: { migrate: { condition: service_completed_successfully } }
     networks: [internal]

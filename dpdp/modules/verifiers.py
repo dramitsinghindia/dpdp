@@ -20,7 +20,6 @@ import json
 import os
 import secrets
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -72,9 +71,9 @@ class DigiLockerVerifier:
 
     @staticmethod
     def _urllib(method, url, data=None, headers=None):
-        req = urllib.request.Request(url, method=method, headers=headers or {},
-                                     data=urllib.parse.urlencode(data).encode() if data else None)
-        with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - configured DigiLocker endpoints
+        from dpdp.core import net
+        with net.request(url, method=method, headers=headers or {}, require_https=None,
+                         data=urllib.parse.urlencode(data).encode() if data else None) as r:
             return json.loads(r.read())
 
     def complete(self, params: dict) -> Result:

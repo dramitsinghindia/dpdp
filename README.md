@@ -20,6 +20,12 @@ It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gap
 | Principal and vendor portals | `dpdp/modules/portal.py`, `verifiers.py` | Email or SMS OTP sign-in that never reveals whether an account exists (5 per hour, 5 attempts), short-lived signed sessions, guardian verification through DigiLocker, a virtual age token issuer, or a mock in non-production, and single-use attestation links |
 | Keys | `dpdp/core/kms.py`, `crypto.py` | Per-tenant data keys wrapped by a key-encryption key in Vault transit, a PKCS#11 HSM, or an environment key. Audit checkpoints are signed by the same provider. `POST /v1/admin/keys/rotate` and `/keys/rewrap` rotate keys without downtime |
 | Notifications | `dpdp/core/channels.py` | SMTP email and an HTTP SMS gateway with DLT template ids, retries and dead-lettering. With nothing configured, messages are written to `DPDP_OUTBOX_DIR` so you can test the flows |
+| Go-live drills (Gate 1) | `dpdp/modules/breach.py` | `is_drill` incidents run the whole breach workflow without sending anything to principals, the Board or subscribers. `GET /v1/breaches/{id}/drill-report` gives a signed timing report and a pass or fail against the 72-hour window |
+| Independent audit verification (Gate 3) | `scripts/verify_audit_export.py` | Export with `GET /v1/audit/export?include_events=true`. The verifier needs only Python and `cryptography`: it checks the bundle signature against a key you pin, recomputes the hash chain, and recomputes and verifies every signed Merkle checkpoint |
+| Free-text discovery | `dpdp/modules/discovery.py` | Finds names, postal addresses, health information and bank accounts in tickets, notes and chat logs, alongside the structured identifiers. `POST /v1/inventory/classify-text` returns a redacted copy. Set `DPDP_NER_MODEL` to add a spaCy model's entities |
+| Algorithm fairness (Rule 13) | `dpdp/modules/governance.py`, `scripts/fairness_check.py` | Disparate impact (four-fifths rule), demographic parity, equal opportunity and false-positive-rate gaps per protected attribute, stored append-only and attached to the algorithm register. The CLI aggregates predictions locally and sends only counts |
+| Annual SDF audit cycle | `dpdp/modules/governance.py` | For Significant Data Fiduciaries the worker keeps a 12-month cycle open, reminds the DPO 60, 30 and 7 days before it is due, drafts the annual DPIA with the period's facts, seals the evidence bundle, and opens the next cycle when the DPO closes this one with the auditor's report |
+| SaaS operator controls | `dpdp/modules/platform.py` | `/v1/platform/tenants` provisions tenants, sets plans, per-tenant rate limits and Data Principal quotas, and suspends or reactivates tenants. Suspended tenants cannot authenticate, open the portal or get worker runs. The operator never sees tenant data |
 | Worker | `dpdp/worker.py` | Durable timers, inactivity sweeps, overdue receipts, webhook delivery with retries, notification sending, audit checkpoints with WORM export to S3 Object Lock or MinIO, and age of majority |
 | Web SDK | `sdk/web/dpdp-consent.js` | A `<dpdp-consent>` element that renders a notice with one unchecked box per optional purpose and passes the decisions to your backend |
 
@@ -56,11 +62,26 @@ If Docker Hub is unreachable, build with a mirror: `docker build --build-arg BAS
 | Email and SMS | `DPDP_SMTP_HOST`, `DPDP_SMTP_PORT`, `DPDP_SMTP_USER`, `DPDP_SMTP_PASSWORD`, `DPDP_SMTP_FROM`, `DPDP_SMTP_STARTTLS`; `DPDP_SMS_URL`, `DPDP_SMS_AUTH_HEADER`, `DPDP_SMS_SENDER_ID`, `DPDP_SMS_BODY_TEMPLATE`, `DPDP_SMS_DLT_TEMPLATES`; `DPDP_OUTBOX_DIR` |
 | WORM audit export | `DPDP_WORM_BUCKET`, `DPDP_WORM_ENDPOINT`, `DPDP_WORM_MODE` (`COMPLIANCE` or `GOVERNANCE`), `DPDP_WORM_RETAIN_DAYS`, plus the usual AWS credentials |
 | Guardian verification | `DPDP_DIGILOCKER_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URI`, `_AUTHORIZE_URL`, `_TOKEN_URL`, `_USERINFO_URL`, `_DOB_FIELD`; `DPDP_AGE_TOKEN_ISSUER`, `DPDP_AGE_TOKEN_PUBLIC_KEY_PEM` |
-| Other | `DPDP_ENV`, `DPDP_PUBLIC_BASE_URL`, `DPDP_ALLOWED_EGRESS_HOSTS`, `DPDP_DSAR_SLA_DAYS`, `DPDP_VERIFY_CACHE_TTL` |
+| SaaS operator | `DPDP_OPERATOR_TOKEN_SHA256` (hex SHA-256 of the operator token; unset disables the operator API) |
+| Discovery | `DPDP_NER_MODEL` (optional spaCy model name for free-text scanning) |
+| Other | `DPDP_DB_POOL_MAX`, `DPDP_ENV`, `DPDP_PUBLIC_BASE_URL`, `DPDP_ALLOWED_EGRESS_HOSTS`, `DPDP_DSAR_SLA_DAYS`, `DPDP_VERIFY_CACHE_TTL` |
 
 ### Discovery scans
 
 `python scripts/scan.py --help` runs the classifiers against PostgreSQL, MongoDB (`pip install ".[mongo]"`), S3 or MinIO (`".[s3]"`), CSV exports from HR or CRM tools, and JSON REST APIs, and posts the findings to `/v1/inventory/scan-findings` for review.
+
+### Verify an audit export
+
+```bash
+curl -H "Authorization: Bearer $AUDITOR_KEY" "https://privacy.example.in/v1/audit/export?include_events=true" > bundle.json
+python scripts/verify_audit_export.py bundle.json --pubkey fiduciary-signing-key.pem
+```
+
+Get the public key from the Data Fiduciary out of band. Exit code 0 means the signature, hash chain and every checkpoint verify.
+
+### Code checks
+
+CI runs `ruff`, `bandit`, `pytest` against PostgreSQL 16, the TypeScript build, the Docker build and `helm lint`.
 
 ### Load test
 
@@ -92,7 +113,7 @@ The tests create a scratch database. They exercise RLS, triggers and grants agai
 
 `consent:write`, `consent:verify`, `consent:admin`, `consent:ack`, `rights:write`, `rights:admin`, `breach:report`, `breach:admin`, `breach:approve` (DPO), `lifecycle:admin`, `erasure:receipt` (processors), `vendor:admin`, `vendor:attest`, `inventory:admin`, `inventory:scan` (connectors), `governance:admin`, `governance:approve`, `audit:read` (auditors), `admin`.
 
-## Design decisions in this MVP
+## Design decisions
 
 - **Modular monolith first.** Each module owns a Postgres schema and talks to the others through its functions and the outbox, the same boundaries as the target microservices. You can split it out later without changing any API.
 - **Postgres-backed timers and outbox** instead of Temporal and Redpanda, so a small deployment needs only Postgres. The contracts (`core.timers`, `core.outbox`, CloudEvents envelopes) map directly onto those tools when you scale.

@@ -10,20 +10,27 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Request
 from psycopg import Cursor
 from pydantic import BaseModel, Field
 
-from dpdp.config import MINOR_BLOCKED_TAGS, REQUIRED_NOTICE_LOCALES, RTL_LOCALES, settings
+from dpdp.config import (
+    MINOR_BLOCKED_TAGS,
+    REQUIRED_NOTICE_LOCALES,
+    RTL_LOCALES,
+    settings,
+)
 from dpdp.core import audit, crypto, db, events
 from dpdp.core.auth import Caller, require
 from dpdp.core.errors import Problem
 from dpdp.modules import identity
 
+log = logging.getLogger("dpdp.consent")
 router = APIRouter(tags=["consent"])
 
 
@@ -230,7 +237,7 @@ def append_artifact(cur: Cursor, tenant_id, *, principal_token: str, purpose: di
     hashed = {"artifact_id": str(artifact_id), "tenant_id": str(tenant_id), "principal_token": principal_token,
               "purpose": purpose["code"], "consent_seq": seq, "status": status, "locale": locale, "source": source,
               "notice_item_hash": notice_item_hash.hex() if notice_item_hash else None,
-              "guardian_token": guardian_token, "occurred_at": occurred_at.astimezone(timezone.utc).isoformat()}
+              "guardian_token": guardian_token, "occurred_at": occurred_at.astimezone(UTC).isoformat()}
     row_hash = crypto.chain_hash(prev, hashed)
     art = cur.execute(
         """INSERT INTO consent.consent_artifacts
@@ -252,7 +259,7 @@ def append_artifact(cur: Cursor, tenant_id, *, principal_token: str, purpose: di
     events.emit(cur, tenant_id, "consent.v1", f"consent.{status}", f"{principal_token}:{purpose['code']}",
                 {"artifact_id": str(artifact_id), "principal_token": principal_token, "purpose": purpose["code"],
                  "status": status, "consent_seq": seq, "source": source,
-                 "occurred_at": occurred_at.astimezone(timezone.utc).isoformat()},
+                 "occurred_at": occurred_at.astimezone(UTC).isoformat()},
                 exclude_subscriber=exclude_subscriber)
     audit.record(cur, tenant_id, actor_type="principal" if source == "direct" else "service", actor_id=actor,
                  action=f"consent.{status}", resource=f"consent_artifact:{artifact_id}", purpose_code=purpose["code"],
@@ -364,7 +371,7 @@ def record_consent(body: ConsentIn, caller: Caller = Depends(require("consent:wr
             artifacts.append({"artifact_id": str(art["artifact_id"]), "purpose": d.purpose, "status": d.status,
                               "consent_seq": art["consent_seq"], "row_hash": bytes(art["row_hash"]).hex()})
         identity.touch_activity(cur, tid, token)
-        recorded_at = datetime.now(timezone.utc).isoformat()
+        recorded_at = datetime.now(UTC).isoformat()
     receipt = {"receipt_id": receipt_id, "tenant_id": str(tid), "principal_token": token,
                "notice": body.notice.model_dump(), "artifacts": artifacts, "recorded_at": recorded_at}
     return {"receipt_id": receipt_id, "principal_token": token, "artifacts": artifacts, "recorded_at": recorded_at,
@@ -386,7 +393,7 @@ def _pending_guardian(cur: Cursor, tid, token: str, caller: Caller):
 def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: datetime | None = None) -> dict:
     """The policy decision point. Never raises for unknown principals: absence of consent is a deny."""
     p = cur.execute("SELECT * FROM consent.purposes WHERE tenant_id=%s AND code=%s", (tenant_id, purpose_code)).fetchone()
-    base = {"purpose": purpose_code, "evaluated_at": datetime.now(timezone.utc).isoformat(),
+    base = {"purpose": purpose_code, "evaluated_at": datetime.now(UTC).isoformat(),
             "decision_ttl_seconds": settings().verify_cache_ttl}
     if not p or not p["active"]:
         return {**base, "decision": "deny", "reason": "unknown_purpose"}
@@ -414,7 +421,7 @@ def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: da
     if not st:
         return {**base, "decision": "deny", "reason": "no_consent"}
     if st["status"] != "granted":
-        reason = {"withdrawn": "withdrawn", "expired": "expired", "denied": "no_consent"}[st["status"]]
+        reason = {"withdrawn": "withdrawn", "expired": "expired"}.get(st["status"], "no_consent")
         return {**base, "decision": "deny", "reason": reason, "status": st["status"], "consent_seq": st["consent_seq"]}
     return {**base, "decision": "allow", "basis": "consent", "status": "granted",
             "artifact_id": str(st["artifact_id"]), "consent_seq": st["consent_seq"]}
@@ -429,20 +436,33 @@ def verify(principal_ref: str, purpose: str, at: datetime | None = None,
     except Problem:
         raise
     except Exception:  # fail closed
+        log.exception("consent decision failed; answering deny")
         return {"decision": "deny", "purpose": purpose, "reason": "decision_unavailable"}
 
 
+class VerifyItem(BaseModel):
+    principal_ref: str = Field(min_length=1, max_length=256)
+    purpose: str
+
+
 class VerifyBatchIn(BaseModel):
-    checks: list[dict] = Field(max_length=500, description="[{principal_ref, purpose}]")
+    checks: list[VerifyItem] = Field(max_length=500)
     at: datetime | None = None
 
 
 @router.post("/v1/consent/verify:batch")
 def verify_batch(body: VerifyBatchIn, caller: Caller = Depends(require("consent:verify"))):
-    with db.tx(caller.tenant_id, caller.actor) as cur:
-        return {"results": [{"principal_ref": c["principal_ref"],
-                             **decide(cur, caller.tenant_id, c["principal_ref"], c["purpose"], body.at)}
-                            for c in body.checks]}
+    try:
+        with db.tx(caller.tenant_id, caller.actor) as cur:
+            return {"results": [{"principal_ref": c.principal_ref,
+                                 **decide(cur, caller.tenant_id, c.principal_ref, c.purpose, body.at)}
+                                for c in body.checks]}
+    except Problem:
+        raise
+    except Exception:  # fail closed for the whole batch
+        log.exception("batch consent decision failed; answering deny")
+        return {"results": [{"principal_ref": c.principal_ref, "decision": "deny", "purpose": c.purpose,
+                             "reason": "decision_unavailable"} for c in body.checks]}
 
 
 # ============================================================== withdraw
@@ -466,7 +486,7 @@ def withdraw_purposes(cur: Cursor, tenant_id, token: str, purpose_codes: list[st
         if p["is_essential"]:
             continue  # withdrawing an essential purpose means closing the account: handled as an erasure DSAR
         art = append_artifact(cur, tenant_id, principal_token=token, purpose=p, status="withdrawn", locale="en-IN",
-                              source=source, captured_via=channel, occurred_at=occurred_at or datetime.now(timezone.utc),
+                              source=source, captured_via=channel, occurred_at=occurred_at or datetime.now(UTC),
                               actor=actor, consent_manager_code=consent_manager_code, cm_artifact_ref=cm_artifact_ref,
                               exclude_subscriber=exclude_subscriber)
         consumers = cur.execute("""SELECT s.code, h.due_at FROM consent.halt_acknowledgments h
@@ -537,7 +557,7 @@ def history(principal_ref: str, caller: Caller = Depends(require("consent:admin"
                   "status": a["status"], "locale": a["locale"], "source": a["source"],
                   "notice_item_hash": bytes(a["notice_item_hash"]).hex() if a["notice_item_hash"] else None,
                   "guardian_token": a["guardian_token"],
-                  "occurred_at": a["occurred_at"].astimezone(timezone.utc).isoformat()}
+                  "occurred_at": a["occurred_at"].astimezone(UTC).isoformat()}
         ok = (bytes(a["prev_hash"]) if a["prev_hash"] else None) == c["prev"] and \
             crypto.chain_hash(c["prev"], hashed) == bytes(a["row_hash"])
         c["valid"] = c["valid"] and ok
@@ -595,8 +615,8 @@ async def consent_manager_event(tenant_slug: str, cm_code: str, request: Request
         try:
             ts = datetime.fromisoformat(x_cm_timestamp.replace("Z", "+00:00"))
         except ValueError:
-            raise Problem(400, "bad_timestamp")
-        if abs(datetime.now(timezone.utc) - ts) > settings().cm_max_clock_skew:
+            raise Problem(400, "bad_timestamp") from None
+        if abs(datetime.now(UTC) - ts) > settings().cm_max_clock_skew:
             raise Problem(401, "stale_request", "timestamp outside the replay window")
         ev = CMEventIn.model_validate_json(raw)
         if cur.execute("SELECT 1 FROM consent.cm_events WHERE tenant_id=%s AND subscriber_id=%s AND event_id=%s",

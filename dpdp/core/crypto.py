@@ -67,8 +67,9 @@ def _keys_conn():
 
 def _load_dek(tenant_id, version: int | None) -> tuple[int, bytes]:
     """Return (version, plaintext DEK). version=None means the active key, created on first use."""
-    from dpdp.core import kms
     import time
+
+    from dpdp.core import kms
     if version is not None:
         hit = _DEK_CACHE.get((str(tenant_id), version))
         if hit and hit[0] > time.monotonic():
@@ -213,7 +214,7 @@ def hmac_signature(secret: bytes, timestamp: str, body: bytes) -> str:
 def merkle_root(leaves: list[bytes]) -> bytes:
     if not leaves:
         return sha256(b"")
-    level = [sha256(b"\x00" + bytes(l)) for l in leaves]
+    level = [sha256(b"\x00" + bytes(leaf)) for leaf in leaves]
     while len(level) > 1:
         if len(level) % 2:
             level.append(level[-1])

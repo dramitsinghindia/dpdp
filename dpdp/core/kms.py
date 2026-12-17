@@ -17,12 +17,13 @@ import base64
 import json
 import os
 import ssl
-import urllib.request
-from functools import lru_cache
 from typing import Protocol
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
@@ -78,6 +79,7 @@ class VaultTransitProvider:
         self._token, self._token_file = token, token_file
         self._ctx = ssl.create_default_context(cafile=cacert) if cacert else None
         self._http = http or self._urllib
+        self._pk_cache: tuple | None = None
 
     def _token_value(self) -> str:
         if self._token_file and os.path.exists(self._token_file):
@@ -87,10 +89,11 @@ class VaultTransitProvider:
         return self._token
 
     def _urllib(self, method: str, path: str, body: dict | None) -> dict:
-        req = urllib.request.Request(f"{self.addr}/v1/{path}", method=method,
-                                     data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"X-Vault-Token": self._token_value(), "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=5, context=self._ctx) as r:  # noqa: S310 - configured Vault address
+        from dpdp.core import net
+        with net.request(f"{self.addr}/v1/{path}", method=method,
+                         data=json.dumps(body).encode() if body is not None else None,
+                         headers={"X-Vault-Token": self._token_value(), "Content-Type": "application/json"},
+                         timeout=5, context=self._ctx) as r:
             return json.loads(r.read() or b"{}")
 
     @staticmethod
@@ -112,25 +115,34 @@ class VaultTransitProvider:
         return base64.b64decode(r["data"]["signature"].split(":")[-1])
 
     def verify(self, data: bytes, signature: bytes) -> bool:
-        try:
-            Ed25519PublicKey.from_public_bytes(self._raw_public()).verify(signature, data)
-            return True
-        except Exception:  # noqa: BLE001
-            return False
+        # Try every key version, so signatures made before a signing-key rotation still verify.
+        for raw in self._public_keys()[1].values():
+            try:
+                Ed25519PublicKey.from_public_bytes(raw).verify(signature, data)
+                return True
+            except Exception:  # noqa: BLE001, S112
+                continue
+        return False
 
-    @lru_cache(maxsize=1)
+    def _public_keys(self) -> tuple[int, dict[int, bytes]]:
+        """(latest version, {version: raw public key}), cached for five minutes."""
+        import time
+        if self._pk_cache is None or time.monotonic() - self._pk_cache[0] > 300:
+            r = self._http("GET", f"{self.mount}/keys/{self.sk}", None)
+            keys = {int(v): base64.b64decode(k["public_key"]) for v, k in r["data"]["keys"].items()}
+            self._pk_cache = (time.monotonic(), int(r["data"]["latest_version"]), keys)
+        return self._pk_cache[1], self._pk_cache[2]
+
     def _raw_public(self) -> bytes:
-        r = self._http("GET", f"{self.mount}/keys/{self.sk}", None)
-        keys = r["data"]["keys"]
-        latest = keys[str(r["data"]["latest_version"])]
-        return base64.b64decode(latest["public_key"])
+        latest, keys = self._public_keys()
+        return keys[latest]
 
     def public_key_pem(self) -> str:
         return Ed25519PublicKey.from_public_bytes(self._raw_public()).public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
 
     def key_id(self) -> str:
-        return f"vault:{self.mount}/{self.sk}"
+        return f"vault:{self.mount}/{self.sk}:v{self._public_keys()[0]}"
 
 
 class Pkcs11Provider:  # pragma: no cover - requires an HSM or SoftHSM

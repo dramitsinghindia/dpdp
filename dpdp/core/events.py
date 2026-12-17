@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from psycopg import Cursor
@@ -11,7 +11,7 @@ from dpdp.core import crypto
 
 
 def now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def emit(cur: Cursor, tenant_id, topic: str, event_type: str, aggregate_key: str, data: dict[str, Any],

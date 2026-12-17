@@ -20,9 +20,13 @@ def ensure_roles(conn: psycopg.Connection, app_password: str) -> None:
         exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
         if not exists:
             conn.execute(f'CREATE ROLE "{role}" LOGIN NOSUPERUSER NOBYPASSRLS')
-    conn.execute(
-        psycopg.sql.SQL("ALTER ROLE dpdp_app PASSWORD {}").format(psycopg.sql.Literal(app_password))
-    )
+    try:
+        conn.execute(
+            psycopg.sql.SQL("ALTER ROLE dpdp_app PASSWORD {}").format(psycopg.sql.Literal(app_password))
+        )
+    except psycopg.errors.InsufficientPrivilege:
+        # The roles were created by a DBA; their password is managed there.
+        print("note: not allowed to set the dpdp_app password; leaving it as the DBA set it", file=sys.stderr)
 
 
 def migrate(owner_dsn: str, app_password: str) -> list[str]:

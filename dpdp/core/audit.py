@@ -6,12 +6,11 @@ checkpoints sign a Merkle root over a range so an export can be verified offline
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from psycopg import Cursor
 
-from dpdp.config import settings
 from dpdp.core import crypto
 
 
@@ -27,7 +26,7 @@ def record(cur: Cursor, tenant_id, *, actor_type: str, actor_id: str, action: st
     head = cur.execute("SELECT last_seq, last_hash FROM audit.chain_heads WHERE tenant_id = %s FOR UPDATE",
                        (tenant_id,)).fetchone()
     seq = head["last_seq"] + 1
-    occurred = datetime.now(timezone.utc)
+    occurred = datetime.now(UTC)
     row = {"tenant_id": str(tenant_id), "seq": seq, "occurred_at": occurred.isoformat(), "actor_type": actor_type,
            "actor_id": actor_id, "action": action, "resource": resource, "outcome": outcome,
            "purpose_code": purpose_code, "details": details or {}}
@@ -50,7 +49,7 @@ def verify_chain(cur: Cursor, tenant_id, from_seq: int = 1, to_seq: int | None =
         r = cur.execute("SELECT row_hash FROM audit.events WHERE tenant_id=%s AND seq=%s",
                         (tenant_id, from_seq - 1)).fetchone()
         prev = bytes(r["row_hash"]) if r else None
-    q = "SELECT * FROM audit.events WHERE tenant_id=%s AND seq >= %s" + (" AND seq <= %s" if to_seq else "") + " ORDER BY seq"
+    q = "SELECT * FROM audit.events WHERE tenant_id=%s AND seq >= %s" + (" AND seq <= %s" if to_seq else "") + " ORDER BY seq"  # nosec B608
     params = (tenant_id, from_seq, to_seq) if to_seq else (tenant_id, from_seq)
     expected_seq, count = from_seq, 0
     for ev in cur.execute(q, params):
@@ -58,11 +57,25 @@ def verify_chain(cur: Cursor, tenant_id, from_seq: int = 1, to_seq: int | None =
             return {"valid": False, "broken_at": expected_seq, "reason": "gap"}
         if prev is not None and bytes(ev["prev_hash"]) != prev:
             return {"valid": False, "broken_at": ev["seq"], "reason": "prev_hash_mismatch"}
-        row = _hashable({**ev, "tenant_id": str(ev["tenant_id"]), "occurred_at": ev["occurred_at"].astimezone(timezone.utc).isoformat()})
+        row = _hashable({**ev, "tenant_id": str(ev["tenant_id"]), "occurred_at": ev["occurred_at"].astimezone(UTC).isoformat()})
         if crypto.chain_hash(bytes(ev["prev_hash"]), row) != bytes(ev["row_hash"]):
             return {"valid": False, "broken_at": ev["seq"], "reason": "row_hash_mismatch"}
         prev, expected_seq, count = bytes(ev["row_hash"]), expected_seq + 1, count + 1
     return {"valid": True, "events_checked": count, "head_hash": prev.hex() if prev else None}
+
+
+EXPORT_MAX_EVENTS = 2_000_000
+
+
+def export_events(cur: Cursor, tenant_id) -> list[dict]:
+    """Every event in hashable form with prev/row hashes, for offline verification."""
+    out = []
+    for ev in cur.execute("SELECT * FROM audit.events WHERE tenant_id=%s ORDER BY seq LIMIT %s",
+                          (tenant_id, EXPORT_MAX_EVENTS)):
+        row = _hashable({**ev, "tenant_id": str(ev["tenant_id"]),
+                         "occurred_at": ev["occurred_at"].astimezone(UTC).isoformat()})
+        out.append({**row, "prev_hash": bytes(ev["prev_hash"]).hex(), "row_hash": bytes(ev["row_hash"]).hex()})
+    return out
 
 
 def checkpoint(cur: Cursor, tenant_id) -> dict | None:

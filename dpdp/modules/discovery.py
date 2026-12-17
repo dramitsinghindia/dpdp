@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 # --- Verhoeff checksum (Aadhaar) --------------------------------------------------------
 _D = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5], [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
@@ -96,12 +97,21 @@ def classify_column(name: str, samples: list[str]) -> list[dict]:
             c = counts.setdefault(t, {"pii_type": t, "category": cat, "match_count": 0, "confidence": conf})
             c["match_count"] += 1
     lname = name.lower()
+    tokens = set(re.split(r"[^a-z0-9]+", lname)) | {lname}
     for t, hints in COLUMN_HINTS.items():
-        if any(h == lname or lname.endswith("_" + h) or lname.startswith(h) for h in hints):
+        if any(h in tokens for h in hints):
             c = counts.setdefault(t, {"pii_type": t, "category": t if t in ("health", "biometric", "address") else
                                       "identity" if t == "name" else "contact", "match_count": 0, "confidence": 0.5})
             c["confidence"] = min(0.99, c["confidence"] + 0.2)
-    n = max(1, len([s for s in samples if s is not None]))
+    texts = [str(v) for v in samples if v is not None]
+    if texts and sum(len(t) for t in texts) / len(texts) >= 40 and sum(" " in t for t in texts) / len(texts) > 0.5:
+        # Free-text column (notes, tickets, chat transcripts): look for names, addresses, health and bank details.
+        for t in texts:
+            for ptype in {e["pii_type"] for e in classify_text(t) if e["pii_type"] in FREE_TEXT_TYPES}:
+                cat = FREE_TEXT_TYPES[ptype]
+                c = counts.setdefault(ptype, {"pii_type": ptype, "category": cat, "match_count": 0, "confidence": 0.75})
+                c["match_count"] += 1
+    n = max(1, len(texts))
     out = []
     for c in counts.values():
         ratio = c["match_count"] / n
@@ -168,7 +178,7 @@ def _findings_from_columns(columns: dict[str, list], locator_prefix: str) -> lis
 def scan_mongodb(uri: str, sample_docs: int = 200, databases: tuple[str, ...] | None = None) -> list[dict]:
     """Samples documents with $sample per collection (read-only user recommended)."""
     from pymongo import MongoClient
-    client = MongoClient(uri, readPreference="secondaryPreferred", serverSelectionTimeoutMS=5000)
+    client: Any = MongoClient(uri, readPreference="secondaryPreferred", serverSelectionTimeoutMS=5000)
     findings = []
     for dbname in databases or [d for d in client.list_database_names() if d not in ("admin", "local", "config")]:
         db = client[dbname]
@@ -245,9 +255,9 @@ def scan_rest(url: str, headers: dict | None = None, records_path: str = "", max
     """HR / CRM tools with a JSON API (e.g. a Salesforce SOQL endpoint, Zoho, Freshworks, a Workday RaaS report).
     `records_path` is a dotted path to the list of records in the response."""
     import json as _json
-    import urllib.request
-    req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=20) as r:  # noqa: S310 - operator-configured source
+
+    from dpdp.core import net
+    with net.request(url, headers=headers or {}, timeout=20) as r:
         data = _json.loads(r.read())
     for part in [p for p in records_path.split(".") if p]:
         data = data[part]
@@ -256,3 +266,114 @@ def scan_rest(url: str, headers: dict | None = None, records_path: str = "", max
         for path, val in _flatten(rec):
             cols.setdefault(path, []).append(val)
     return _findings_from_columns(cols, f"{url.split('?')[0]}#")
+
+
+
+# ================================================================ free text
+# Heuristic, dependency-free detection of personal data in unstructured text (support tickets, call notes, chat
+# logs, free-text form fields). If spaCy and a model are installed and DPDP_NER_MODEL names the model, its PERSON
+# and location entities are added. Use the findings to map data and to redact, never as proof of absence.
+
+FREE_TEXT_TYPES = {"person_name": "identity", "postal_address": "address", "health_info": "health",
+                   "bank_account": "financial"}
+
+_NAME = r"(?:[A-Z]\.?\s+){0,2}[A-Z][a-z]+(?:\s+[A-Z]\.?(?![a-z]))?(?:\s+[A-Z][a-z]+){0,3}"
+_TEXT_RULES = [
+    ("person_name", 0.85, re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Dr|Shri|Smt|Sri|Kumari|Km|Prof)\.?\s+(" + _NAME + r")")),
+    ("person_name", 0.8, re.compile(r"\b(?:[Mm]y name is|[Nn]ame\s*[:\-])\s*(" + _NAME + r")")),
+    ("person_name", 0.8, re.compile(r"\b(?:S/[Oo]|D/[Oo]|W/[Oo]|C/[Oo])\.?\s+(" + _NAME + r")")),
+    ("bank_account", 0.85, re.compile(r"\b(?:[Aa]/[Cc]|[Aa]ccount|[Aa]cct)\.?\s*(?:[Nn]o\.?|[Nn]umber|#)?\s*[:\-]?\s*(\d{9,18})\b")),
+    ("postal_address", 0.8, re.compile(
+        r"\b((?:[Hh]ouse|H\.?\s?[Nn]o|[Ff]lat|[Pp]lot|[Dd]oor|[Ss]hop|#)\s*[\w/\-., ]{0,15}\d[\w/\-]*,?[^.\n]{0,120}?"
+        r"(?<!\d)[1-9]\d{2}\s?\d{3}(?!\d))")),
+]
+_HEALTH = re.compile(r"\b(diagnos(?:ed|is)|HIV|AIDS|diabet(?:es|ic)|cancer|tumou?r|tuberculosis|\bTB\b|pregnan(?:t|cy)|"
+                     r"prescri(?:bed|ption)|blood group|depression|anxiety disorder|schizophrenia|dialysis|"
+                     r"chemotherapy|hepatitis|epilep(?:sy|tic)|disabilit(?:y|ies)|surgery|ICU|medical report)\b",
+                     re.IGNORECASE)
+
+
+def classify_text(text: str, max_len: int = 100_000) -> list[dict]:
+    """Return entity spans [{pii_type, category, start, end, confidence}] found in free text."""
+    text = text[:max_len]
+    spans: list[dict] = []
+    for r in RULES:
+        if r.pii_type in ("pincode", "dob") and len(text) > 40:
+            continue  # too noisy inside prose; addresses and dates are handled by context rules
+        for m in r.pattern.finditer(text):
+            txt = m.group(0)
+            if r.validator == "luhn" and not luhn_ok(txt):
+                continue
+            if callable(r.validator) and not r.validator(txt):
+                continue
+            spans.append({"pii_type": r.pii_type, "category": r.category, "start": m.start(), "end": m.end(),
+                          "confidence": r.confidence})
+    for ptype, conf, rx in _TEXT_RULES:
+        for m in rx.finditer(text):
+            spans.append({"pii_type": ptype, "category": FREE_TEXT_TYPES[ptype], "start": m.start(1), "end": m.end(1),
+                          "confidence": conf})
+    for m in _HEALTH.finditer(text):
+        # the condition phrase: the keyword and what follows it up to the next punctuation (at most 40 characters)
+        tail = re.search(r"[.,;:\n()]", text[m.end():m.end() + 40])
+        start, end = m.start(), m.end() + (tail.start() if tail else min(40, len(text) - m.end()))
+        spans.append({"pii_type": "health_info", "category": "health", "start": start, "end": end, "confidence": 0.7})
+    spans.extend(_ner_spans(text))
+    # drop spans fully inside a higher-or-equal confidence span of another type, and exact duplicates
+    spans.sort(key=lambda e: (e["start"], -(e["end"] - e["start"])))
+    out: list[dict] = []
+    seen = set()
+    for e in spans:
+        key = (e["pii_type"], e["start"], e["end"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(e)
+    return out
+
+
+def redact(text: str, spans: list[dict] | None = None) -> str:
+    """Replace each detected span with [TYPE]. Overlapping spans are merged."""
+    spans = sorted(spans if spans is not None else classify_text(text), key=lambda e: e["start"])
+    merged: list[list] = []
+    for e in spans:
+        if merged and e["start"] <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e["end"])
+            if e["pii_type"] not in merged[-1][2]:
+                merged[-1][2].append(e["pii_type"])
+        else:
+            merged.append([e["start"], e["end"], [e["pii_type"]]])
+    out, pos = [], 0
+    for start, end, types in merged:
+        out.append(text[pos:start])
+        out.append("[" + "/".join(t.upper() for t in types) + "]")
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+_nlp = None
+
+
+def _ner_spans(text: str) -> list[dict]:
+    import os
+    model = os.environ.get("DPDP_NER_MODEL")
+    if not model:
+        return []
+    global _nlp  # noqa: PLW0603
+    if _nlp is None:
+        try:
+            import spacy  # type: ignore
+            _nlp = spacy.load(model)
+        except Exception:  # noqa: BLE001 - optional dependency
+            _nlp = False
+    if not _nlp:
+        return []
+    out = []
+    for ent in _nlp(text).ents:
+        if ent.label_ == "PERSON":
+            out.append({"pii_type": "person_name", "category": "identity", "start": ent.start_char, "end": ent.end_char,
+                        "confidence": 0.75})
+        elif ent.label_ in ("GPE", "LOC", "FAC"):
+            out.append({"pii_type": "location", "category": "location", "start": ent.start_char, "end": ent.end_char,
+                        "confidence": 0.5})
+    return out

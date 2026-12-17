@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends
@@ -152,7 +152,7 @@ def _holds_for(cur: Cursor, tenant_id, token: str) -> list[dict]:
 
 
 def _overrides(cur: Cursor, tenant_id) -> list[dict]:
-    out = []
+    out: list[dict] = []
     for p in cur.execute("SELECT statutory_overrides FROM lifecycle.retention_policies WHERE tenant_id=%s AND active",
                          (tenant_id,)):
         out.extend(p["statutory_overrides"] or [])
@@ -179,17 +179,13 @@ def create_cascade(cur: Cursor, tenant_id, *, token: str, trigger_type: str, tri
 
 def _plan(cur: Cursor, tenant_id, c: dict) -> None:
     """One task per internal system (assets mapped to the purposes in scope) and per processor."""
-    params: list = [tenant_id]
-    purpose_filter = ""
-    if c["purpose_codes"]:
-        purpose_filter = "AND p.code = ANY(%s)"
-        params.append(c["purpose_codes"])
-    assets = cur.execute(f"""SELECT DISTINCT a.asset_id, a.system_id, a.data_category, s.processor_id
+    assets = cur.execute("""SELECT DISTINCT a.asset_id, a.system_id, a.data_category, s.processor_id
                              FROM inventory.data_assets a
                              JOIN inventory.asset_purposes ap USING (asset_id)
                              JOIN consent.purposes p ON p.purpose_id = ap.purpose_id
                              JOIN inventory.systems s ON s.system_id = a.system_id
-                             WHERE a.tenant_id=%s {purpose_filter}""", params).fetchall()
+                            WHERE a.tenant_id=%s AND (%s::text[] IS NULL OR p.code = ANY(%s::text[]))""",
+                         (tenant_id, c["purpose_codes"], c["purpose_codes"])).fetchall()
     holds = _holds_for(cur, tenant_id, c["principal_token"])
     overrides = _overrides(cur, tenant_id)
     by_system: dict = {}
@@ -207,7 +203,7 @@ def _plan(cur: Cursor, tenant_id, c: dict) -> None:
         elif ovr:
             action, status = "restrict", "excepted"
             exception = {"type": "statutory_retention", "ref": ovr["law"],
-                         "retain_until": (datetime.now(timezone.utc) + iso_duration(ovr["retain"])).date().isoformat(),
+                         "retain_until": (datetime.now(UTC) + iso_duration(ovr["retain"])).date().isoformat(),
                          "categories": sorted(cats & set(ovr["categories"]))}
         cur.execute("""INSERT INTO lifecycle.erasure_tasks (tenant_id, cascade_id, target_type, system_id, asset_ids,
                                                             action, status, exception)
@@ -237,7 +233,7 @@ def dispatch(cur: Cursor, tenant_id, cascade_id) -> None:
                            WHERE t.cascade_id=%s AND t.status='queued'""", (cascade_id,)).fetchall()
     for t in tasks:
         sla = t["erasure_sla"] or timedelta(days=7)
-        respond_by = datetime.now(timezone.utc) + sla
+        respond_by = datetime.now(UTC) + sla
         target = t["proc_code"] or t["sys_code"]
         events.emit_to(cur, tenant_id, t["proc_sub"] or t["sys_sub"], "erasure.v1", "erasure.requested",
                        f"{cascade_id}:{t['task_id']}",
@@ -414,14 +410,14 @@ def journal(since: datetime | None = None, caller: Caller = Depends(require("lif
         return cur.execute("""SELECT j.principal_token, s.code AS system, j.asset_ids, j.executed_at
                               FROM lifecycle.erasure_journal j LEFT JOIN inventory.systems s USING (system_id)
                               WHERE j.tenant_id=%s AND j.executed_at >= %s ORDER BY j.executed_at""",
-                           (caller.tenant_id, since or datetime(1970, 1, 1, tzinfo=timezone.utc))).fetchall()
+                           (caller.tenant_id, since or datetime(1970, 1, 1, tzinfo=UTC))).fetchall()
 
 
 # ============================================================== inactivity and notices
 def send_pre_erasure_notice(cur: Cursor, tenant_id, cascade: dict, principal: dict, purpose_label: str,
                             notice_period: timedelta | None = None) -> None:
     period = notice_period or settings().pre_erasure_notice
-    erase_at = datetime.now(timezone.utc) + period
+    erase_at = datetime.now(UTC) + period
     t = cur.execute("SELECT legal_name, dpo_contact FROM core.tenants WHERE tenant_id=%s", (tenant_id,)).fetchone()
     contact = identity.contact_of(tenant_id, principal)
     channels = [ch for ch in ("email", "mobile") if contact.get(ch)] or ["in_app"]
@@ -442,7 +438,7 @@ def send_pre_erasure_notice(cur: Cursor, tenant_id, cascade: dict, principal: di
 
 def sweep_inactivity(cur: Cursor, tenant_id, now: datetime | None = None) -> int:
     """Find principals inactive beyond a policy's duration and start the 48-hour notice."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     started = 0
     policies = cur.execute("""SELECT r.*, p.code AS purpose_code FROM lifecycle.retention_policies r
                               LEFT JOIN consent.purposes p USING (purpose_id)

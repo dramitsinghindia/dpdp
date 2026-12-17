@@ -45,7 +45,7 @@ def render(template: str, locale: str, params: dict) -> tuple[dict, str]:
     variants = TEMPLATES[template]
     used = locale if locale in variants else "en-IN"
     t = variants[used]
-    out = {k: v.format(**params) for k, v in t.items()}
+    out: dict = {k: v.format(**params) for k, v in t.items()}
     out["fallback_locale"] = used != locale
     return out, used
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends
@@ -41,7 +41,7 @@ class RequestIn(BaseModel):
 
 def _reference(cur: Cursor, tenant_id, kind: str) -> str:
     prefix = "GRV" if kind == "grievance" else "DSAR"
-    return f"{prefix}-{datetime.now(timezone.utc):%Y}-{secrets.token_hex(4).upper()}"
+    return f"{prefix}-{datetime.now(UTC):%Y}-{secrets.token_hex(4).upper()}"
 
 
 def _mapped_assets(cur: Cursor, tenant_id, token: str) -> list[dict]:
@@ -91,7 +91,7 @@ def create_for_principal(cur: Cursor, tid, principal: dict, body: RequestIn, act
         sla = settings().default_dsar_sla
         if body.type == "grievance":
             sla = min(sla, settings().grievance_max)
-        received = datetime.now(timezone.utc)
+        received = datetime.now(UTC)
         due = received + sla
         details = dict(body.details)
         if body.type in ("correction", "completion", "updating") and "fields" in details:
@@ -206,7 +206,7 @@ def access_report(request_id: uuid.UUID, caller: Caller = Depends(require("right
                              (tid, [a["asset_id"] for a in assets])).fetchall()
         audit.record(cur, tid, actor_type="service", actor_id=caller.actor, action="rights.access.report",
                      resource=f"rights_request:{r['reference_no']}")
-    return {"reference_no": r["reference_no"], "generated_at": datetime.now(timezone.utc),
+    return {"reference_no": r["reference_no"], "generated_at": datetime.now(UTC),
             "processing": consents,
             "data_categories": sorted({a["data_category"] for a in assets}),
             "held_in": [{"system": a["system"], "category": a["data_category"]} for a in assets],

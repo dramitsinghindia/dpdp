@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from dpdp.core import crypto
 
@@ -36,13 +36,13 @@ def export_checkpoint(cur, tenant_id, cp: dict) -> dict:
     """Upload one checkpoint plus the row hashes it covers, locked until retain_until."""
     bucket = os.environ["DPDP_WORM_BUCKET"]
     days = int(os.environ.get("DPDP_WORM_RETAIN_DAYS", "400"))
-    retain_until = datetime.now(timezone.utc) + timedelta(days=days)
+    retain_until = datetime.now(UTC) + timedelta(days=days)
     leaves = cur.execute("""SELECT seq, encode(row_hash,'hex') AS h FROM audit.events WHERE tenant_id=%s
                             AND seq BETWEEN %s AND %s ORDER BY seq""",
                          (tenant_id, cp["from_seq"], cp["to_seq"])).fetchall()
     doc = {"tenant_id": str(tenant_id), **cp, "public_key_pem": crypto.public_key_pem(),
-           "leaves": [[r["seq"], r["h"]] for r in leaves], "exported_at": datetime.now(timezone.utc).isoformat()}
-    key = f"audit/{tenant_id}/{datetime.now(timezone.utc):%Y/%m/%d}/checkpoint-{cp['to_seq']:012d}.json"
+           "leaves": [[r["seq"], r["h"]] for r in leaves], "exported_at": datetime.now(UTC).isoformat()}
+    key = f"audit/{tenant_id}/{datetime.now(UTC):%Y/%m/%d}/checkpoint-{cp['to_seq']:012d}.json"
     resp = client().put_object(Bucket=bucket, Key=key, Body=crypto.canonical_json(doc), ContentType="application/json",
                                ObjectLockMode=os.environ.get("DPDP_WORM_MODE", "COMPLIANCE"),
                                ObjectLockRetainUntilDate=retain_until)

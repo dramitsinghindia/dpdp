@@ -1,13 +1,10 @@
 import base64
 import json
 import time
-import uuid
-from datetime import datetime, timedelta, timezone
 
-import psycopg
 import pytest
+from conftest import consent_body
 
-from conftest import OWNER_DSN, consent_body
 from dpdp.core import channels, crypto
 
 

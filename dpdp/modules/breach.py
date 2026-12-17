@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import secrets
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends
@@ -65,6 +65,8 @@ class IncidentIn(BaseModel):
     locations: list[str] = []
     description: str = ""
     severity: Literal["low", "medium", "high", "critical"] | None = None
+    is_drill: bool = Field(False, description="Tabletop / go-live drill: runs the full workflow, but no principal "
+                                               "notices are queued and no webhooks are sent")
 
 
 def _timeline(cur: Cursor, tid, incident_id, actor: str, entry: str, evidence_ref: str | None = None) -> None:
@@ -77,7 +79,7 @@ def _schedule_reminders(cur: Cursor, tid, incident_id, due: datetime) -> None:
                 (incident_id,))
     for hrs_before in (48, 24, 6, 0):
         at = due - timedelta(hours=hrs_before)
-        if at > datetime.now(timezone.utc):
+        if at > datetime.now(UTC):
             events.schedule(cur, tid, "breach.reminder", incident_id, at, {"hours_left": hrs_before})
 
 
@@ -101,21 +103,23 @@ def report_incident(body: IncidentIn, caller: Caller = Depends(require("breach:a
             """INSERT INTO breach.incidents (tenant_id, reference_no, title, detected_at, aware_at, occurred_from, occurred_to,
                                              severity, nature, data_categories, affected_principals_est, involves_children,
                                              data_encrypted, processor_id, locations, root_cause, report_due_at,
-                                             report_due_effective_at)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s) RETURNING *""",
-            (tid, f"BR-{datetime.now(timezone.utc):%Y}-{secrets.token_hex(3).upper()}", body.title, body.detected_at,
+                                             report_due_effective_at, is_drill)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s) RETURNING *""",
+            (tid, f"{'DRILL' if body.is_drill else 'BR'}-{datetime.now(UTC):%Y}-{secrets.token_hex(3).upper()}", body.title, body.detected_at,
              body.aware_at, body.occurred_from, body.occurred_to, severity, body.nature, body.data_categories,
              body.affected_principals_est, body.involves_children, body.data_encrypted, processor_id, body.locations,
-             due, due)).fetchone()
+             due, due, body.is_drill)).fetchone()
         _timeline(cur, tid, inc["incident_id"], caller.actor, f"Incident reported: {body.description or body.title}")
         _schedule_reminders(cur, tid, inc["incident_id"], due)
-        if processor_id:
+        if processor_id and not body.is_drill:
             cur.execute("UPDATE vendor.processors SET risk_score = least(100, risk_score + 20) WHERE processor_id=%s",
                         (processor_id,))
-        events.emit(cur, tid, "breach.v1", "breach.reported", inc["reference_no"],
-                    {"reference_no": inc["reference_no"], "severity": severity, "report_due_at": due.isoformat()})
+        if not body.is_drill:
+            events.emit(cur, tid, "breach.v1", "breach.reported", inc["reference_no"],
+                        {"reference_no": inc["reference_no"], "severity": severity, "report_due_at": due.isoformat()})
         audit.record(cur, tid, actor_type="user", actor_id=caller.actor, action="breach.report",
-                     resource=f"breach:{inc['reference_no']}", details={"severity": severity, "aware_at": body.aware_at})
+                     resource=f"breach:{inc['reference_no']}",
+                     details={"severity": severity, "aware_at": body.aware_at, "is_drill": body.is_drill})
         return _view(cur, inc["incident_id"])
 
 
@@ -123,7 +127,7 @@ def _view(cur: Cursor, incident_id) -> dict:
     i = cur.execute("SELECT * FROM breach.incidents WHERE incident_id=%s", (incident_id,)).fetchone()
     if not i:
         raise Problem(404, "incident_not_found")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     detailed = cur.execute("""SELECT sent_at FROM breach.intimations WHERE incident_id=%s AND recipient='board_detailed'
                               AND status='sent'""", (incident_id,)).fetchone()
     intimations = cur.execute("""SELECT intimation_id, recipient, status, approved_by, sent_at, external_ref
@@ -133,7 +137,8 @@ def _view(cur: Cursor, incident_id) -> dict:
     ext = cur.execute("SELECT * FROM breach.extensions WHERE incident_id=%s ORDER BY requested_at", (incident_id,)).fetchall()
     remaining = (i["report_due_effective_at"] - now).total_seconds() / 3600
     return {"incident_id": str(i["incident_id"]), "reference_no": i["reference_no"], "title": i["title"],
-            "status": i["status"], "severity": i["severity"], "nature": i["nature"],
+            "status": i["status"], "severity": i["severity"], "nature": i["nature"], "is_drill": i["is_drill"],
+            "dismissed_reason": i["dismissed_reason"],
             "detected_at": i["detected_at"], "aware_at": i["aware_at"],
             "clock": {"report_due_at": i["report_due_at"], "report_due_effective_at": i["report_due_effective_at"],
                       "hours_remaining": round(remaining, 2) if not detailed else None,
@@ -155,7 +160,8 @@ def get_incident(incident_id: uuid.UUID, caller: Caller = Depends(require("breac
 @router.get("")
 def list_incidents(caller: Caller = Depends(require("breach:admin", "audit:read"))):
     with db.tx(caller.tenant_id, caller.actor) as cur:
-        return cur.execute("""SELECT incident_id, reference_no, title, status, severity, aware_at, report_due_effective_at
+        return cur.execute("""SELECT incident_id, reference_no, title, status, severity, aware_at, report_due_effective_at,
+                                     is_drill
                               FROM breach.incidents WHERE tenant_id=%s ORDER BY aware_at DESC""",
                            (caller.tenant_id,)).fetchall()
 
@@ -165,16 +171,30 @@ class IncidentPatch(BaseModel):
     root_cause: str | None = None
     mitigation: str | None = None
     affected_principals_est: int | None = None
+    dismissed_reason: str | None = Field(None, min_length=20, description="Why the incident is closed without a detailed "
+                                         "report, e.g. investigation found no personal data was affected")
     note: str | None = None
 
 
 @router.patch("/{incident_id}")
 def update_incident(incident_id: uuid.UUID, body: IncidentPatch, caller: Caller = Depends(require("breach:admin"))):
     with db.tx(caller.tenant_id, caller.actor) as cur:
+        cur_inc = cur.execute("SELECT status FROM breach.incidents WHERE incident_id=%s FOR UPDATE", (incident_id,)).fetchone()
+        if not cur_inc:
+            raise Problem(404, "incident_not_found")
+        if body.status == "closed":
+            filed = cur.execute("""SELECT 1 FROM breach.intimations WHERE incident_id=%s AND recipient='board_detailed'
+                                   AND status='sent'""", (incident_id,)).fetchone()
+            if not filed and not body.dismissed_reason:
+                raise Problem(409, "detailed_report_pending",
+                              "file the detailed report with the Board first, or give a dismissed_reason")
+        elif body.status and cur_inc["status"] in ("intimated", "report_filed", "closed"):
+            raise Problem(409, "status_regression", f"cannot move from {cur_inc['status']} back to {body.status}")
         fields = {k: v for k, v in body.model_dump().items() if v is not None and k != "note"}
         if fields:
             sets = ", ".join(f"{k}=%s" for k in fields)
-            cur.execute(f"UPDATE breach.incidents SET {sets} WHERE incident_id=%s", (*fields.values(), incident_id))
+            cur.execute(f"UPDATE breach.incidents SET {sets} WHERE incident_id=%s",  # nosec B608
+                        (*fields.values(), incident_id))
         _timeline(cur, caller.tenant_id, incident_id, caller.actor, body.note or f"Updated {', '.join(fields)}")
         audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="breach.update",
                      resource=f"breach:{incident_id}", details=fields)
@@ -223,7 +243,14 @@ def _prefill(cur: Cursor, tid, inc: dict, recipient: str) -> dict:
         base.update({"when": when})
     if recipient == "board_detailed":
         base.update({"mitigation_measures": inc["mitigation"], "reasons": inc["root_cause"]})
-    return base
+        counts = cur.execute("""SELECT count(*) AS identified, count(notified_at) AS notified, min(notified_at) AS first_at,
+                                       max(notified_at) AS last_at FROM breach.affected_principals WHERE incident_id=%s""",
+                             (inc["incident_id"],)).fetchone()
+        if counts["notified"]:
+            base["principal_intimation_report"] = {
+                "identified": counts["identified"], "notified": counts["notified"],
+                "first_notified_at": counts["first_at"], "last_notified_at": counts["last_at"]}
+    return {k: v for k, v in base.items() if v is not None}
 
 
 @router.post("/{incident_id}/intimations", status_code=201)
@@ -283,7 +310,13 @@ def send_intimation(incident_id: uuid.UUID, intimation_id: uuid.UUID, body: Send
         if it["status"] != "approved":
             raise Problem(409, "not_approved", "a DPO must approve before sending")
         delivered = 0
-        if it["recipient"] == "principals":
+        inc_row = cur.execute("SELECT is_drill FROM breach.incidents WHERE incident_id=%s", (incident_id,)).fetchone()
+        drill = bool(inc_row and inc_row["is_drill"])
+        if it["recipient"] == "principals" and drill:
+            # Drill: count who would have been told, mark them, but queue nothing.
+            delivered = cur.execute("""UPDATE breach.affected_principals SET notified_at=now()
+                                       WHERE incident_id=%s AND notified_at IS NULL""", (incident_id,)).rowcount
+        elif it["recipient"] == "principals":
             c = it["content"]
             for ap in cur.execute("""SELECT a.principal_token, p.preferred_locale FROM breach.affected_principals a
                                      JOIN identity.principals p USING (tenant_id, principal_token)
@@ -297,15 +330,17 @@ def send_intimation(incident_id: uuid.UUID, intimation_id: uuid.UUID, body: Send
                 cur.execute("""UPDATE breach.affected_principals SET notified_at=now()
                                WHERE incident_id=%s AND principal_token=%s""", (incident_id, ap["principal_token"]))
                 delivered += 1
+        ext_ref = "DRILL (not filed)" if drill else (body.external_ref if body else None)
         cur.execute("UPDATE breach.intimations SET status='sent', sent_at=now(), external_ref=%s WHERE intimation_id=%s",
-                    (body.external_ref if body else None, intimation_id))
+                    (ext_ref, intimation_id))
         new_status = {"board_initial": "intimated", "board_detailed": "report_filed"}.get(it["recipient"])
         if new_status:
             cur.execute("UPDATE breach.incidents SET status=%s WHERE incident_id=%s", (new_status, incident_id))
         if it["recipient"] == "board_detailed":
             cur.execute("UPDATE core.timers SET status='cancelled' WHERE kind='breach.reminder' AND ref_id=%s AND status='scheduled'",
                         (incident_id,))
-        _timeline(cur, tid, incident_id, caller.actor, f"Sent {it['recipient']} intimation ({delivered} principal notices)")
+        _timeline(cur, tid, incident_id, caller.actor,
+                  f"{'Simulated' if drill else 'Sent'} {it['recipient']} intimation ({delivered} principal notices)")
         audit.record(cur, tid, actor_type="user", actor_id=caller.actor, action="breach.intimation.send",
                      resource=f"intimation:{intimation_id}", details={"recipient": it["recipient"], "delivered": delivered})
         return {"intimation_id": str(intimation_id), "status": "sent", "principal_notices": delivered,
@@ -379,3 +414,35 @@ def fire_reminder(cur: Cursor, tid, incident_id, hours_left: int) -> None:
     audit.record(cur, tid, actor_type="system", actor_id="breach-clock", action="breach.reminder",
                  resource=f"breach:{i['reference_no']}", outcome="error" if hours_left == 0 else "success",
                  details={"hours_left": hours_left})
+
+
+@router.get("/{incident_id}/drill-report")
+def drill_report(incident_id: uuid.UUID, caller: Caller = Depends(require("breach:admin", "audit:read"))):
+    """Go-live gate check: did the team get from awareness to a complete detailed report inside the window?"""
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        i = cur.execute("SELECT * FROM breach.incidents WHERE incident_id=%s", (incident_id,)).fetchone()
+        if not i:
+            raise Problem(404, "incident_not_found")
+        rows = cur.execute("""SELECT recipient, created_at, approved_at, sent_at FROM breach.intimations
+                              WHERE incident_id=%s ORDER BY created_at""", (incident_id,)).fetchall()
+        counts = cur.execute("""SELECT count(*) AS total, count(notified_at) AS notified FROM breach.affected_principals
+                                WHERE incident_id=%s""", (incident_id,)).fetchone()
+    aware = i["aware_at"]
+
+    def hrs(t):
+        return round((t - aware).total_seconds() / 3600, 2) if t else None
+
+    steps = [{"recipient": r["recipient"], "drafted_h": hrs(r["created_at"]), "approved_h": hrs(r["approved_at"]),
+              "sent_h": hrs(r["sent_at"])} for r in rows]
+    sent = {r["recipient"]: r["sent_at"] for r in rows if r["sent_at"]}
+    window_h = (i["report_due_effective_at"] - aware).total_seconds() / 3600
+    checks = {
+        "board_initial_sent": "board_initial" in sent,
+        "principals_informed": counts["total"] > 0 and counts["notified"] == counts["total"],
+        "detailed_report_within_window": "board_detailed" in sent and hrs(sent["board_detailed"]) <= window_h,
+    }
+    report = {"reference_no": i["reference_no"], "is_drill": i["is_drill"], "aware_at": aware,
+              "window_hours": round(window_h, 2), "steps": steps, "affected": counts, "checks": checks,
+              "passed": all(checks.values())}
+    payload = crypto.canonical_json(json.loads(crypto.canonical_json(report)))
+    return {**json.loads(payload), "signature": crypto.sign(payload).hex(), "key_id": crypto.key_id()}
