@@ -15,8 +15,16 @@ from dpdp.core.errors import Problem
 router = APIRouter(prefix="/v1/principals", tags=["principals"])
 
 
+_KEYS: dict[str, bytes] = {}
+
+
 def _tenant_key(cur: Cursor, tenant_id) -> bytes:
-    return bytes(cur.execute("SELECT hmac_key FROM core.tenants WHERE tenant_id=%s", (tenant_id,)).fetchone()["hmac_key"])
+    # The lookup-hash key never changes for a tenant, so it is read once per process.
+    k = _KEYS.get(str(tenant_id))
+    if k is None:
+        k = bytes(cur.execute("SELECT hmac_key FROM core.tenants WHERE tenant_id=%s", (tenant_id,)).fetchone()["hmac_key"])
+        _KEYS[str(tenant_id)] = k
+    return k
 
 
 def age_on(dob: date, today: date | None = None) -> int:
@@ -24,10 +32,19 @@ def age_on(dob: date, today: date | None = None) -> int:
     return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
 
 
-def resolve(cur: Cursor, tenant_id, principal_ref: str) -> dict | None:
+def resolve(cur: Cursor, tenant_id, principal_ref: str, with_state_for=None) -> dict | None:
+    """Find a principal by the fiduciary's reference. With with_state_for (a purpose_id), the current consent state for
+    that purpose is joined in as _st_status/_st_seq/_st_artifact, saving a round trip on the verify hot path."""
     h = crypto.lookup_hash(_tenant_key(cur, tenant_id), principal_ref)
-    return cur.execute("SELECT * FROM identity.principals WHERE tenant_id=%s AND ref_hash=%s AND erased_at IS NULL",
-                       (tenant_id, h)).fetchone()
+    if with_state_for is None:
+        return cur.execute("SELECT * FROM identity.principals WHERE tenant_id=%s AND ref_hash=%s AND erased_at IS NULL",
+                           (tenant_id, h)).fetchone()
+    return cur.execute("""SELECT p.*, s.status AS _st_status, s.consent_seq AS _st_seq, s.artifact_id AS _st_artifact
+                            FROM identity.principals p
+                            LEFT JOIN consent.consent_state s ON s.tenant_id = p.tenant_id
+                                 AND s.principal_token = p.principal_token AND s.purpose_id = %s
+                           WHERE p.tenant_id=%s AND p.ref_hash=%s AND p.erased_at IS NULL""",
+                       (with_state_for, tenant_id, h)).fetchone()
 
 
 def by_token(cur: Cursor, tenant_id, token: str) -> dict | None:

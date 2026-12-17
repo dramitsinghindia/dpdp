@@ -3,14 +3,14 @@ import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { api, consoleToken } from "../api";
 import { finishLogin, startLogin } from "../oidc";
 import { Err, Field, errText, useLoad } from "../ui";
-import { AuditPage, BreachDetail, Breaches, ConsentPage, Dashboard, Erasure, Governance, Inventory, RequestDetail, Requests, Vendors } from "./pages";
+import { ApiKeys, AuditPage, BreachDetail, Breaches, ConsentPage, Dashboard, Erasure, Governance, Inventory, RequestDetail, Requests, Vendors } from "./pages";
 
 export default function Console() {
   const [token, setToken] = useState(consoleToken.get());
   if (!token) return <SignIn onToken={(t) => { consoleToken.set(t); setToken(t); }} />;
   const out = () => { consoleToken.clear(); setToken(null); };
   const links: [string, string][] = [["", "Dashboard"], ["requests", "Rights & grievances"], ["breaches", "Breaches"], ["consent", "Consent & notices"],
-    ["erasure", "Retention & erasure"], ["inventory", "Data map & RoPA"], ["vendors", "Processors"], ["governance", "Governance & SDF"], ["audit", "Audit & export"]];
+    ["erasure", "Retention & erasure"], ["inventory", "Data map & RoPA"], ["vendors", "Processors"], ["governance", "Governance & SDF"], ["audit", "Audit & export"], ["keys", "API keys"]];
   return (
     <div className="shell">
       <nav className="nav">
@@ -31,6 +31,7 @@ export default function Console() {
           <Route path="vendors" element={<Vendors />} />
           <Route path="governance" element={<Governance />} />
           <Route path="audit" element={<AuditPage />} />
+          <Route path="keys" element={<ApiKeys />} />
         </Routes>
       </main>
     </div>

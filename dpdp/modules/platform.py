@@ -98,6 +98,8 @@ def update_tenant(tenant_id: uuid.UUID, body: TenantPatch, _: str = Depends(oper
         if not ok:
             raise Problem(404, "tenant_not_found")
         row = cur.execute("SELECT * FROM core.op_list_tenants() WHERE tenant_id=%s", (tenant_id,)).fetchone()
+    from dpdp.core import auth
+    auth._auth_cache.clear()  # suspension and new limits apply at once in this process
     from dpdp.core import audit
     with db.tx(tenant_id, "operator") as cur:
         audit.record(cur, tenant_id, actor_type="system", actor_id="platform-operator", action="tenant.update",

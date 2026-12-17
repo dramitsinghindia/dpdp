@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from dpdp.core import audit, crypto, db, net
+from dpdp.core import audit, auth, crypto, db, net
 from dpdp.core.auth import Caller, require
 from dpdp.core.errors import Problem
 
@@ -32,8 +34,17 @@ def create_tenant(owner_cur, *, slug: str, legal_name: str, dpo_contact: dict, i
 
 
 class ClientIn(BaseModel):
-    name: str
-    scopes: list[str]
+    name: str = Field(min_length=2, max_length=100)
+    scopes: list[str] = Field(min_length=1)
+    expires_in_days: int | None = Field(365, ge=1, le=3650, description="null for a key that never expires (not advised)")
+
+
+def _issue(cur, tenant_id, name: str, scopes: list[str], expires_at, rotated_from=None) -> tuple[dict, str]:
+    key = f"dpdp_{secrets.token_urlsafe(32)}"
+    row = cur.execute("""INSERT INTO core.api_clients (tenant_id, name, key_hash, scopes, expires_at, rotated_from)
+                         VALUES (%s,%s,%s,%s,%s,%s) RETURNING client_id, expires_at""",
+                      (tenant_id, name, crypto.hash_api_key(key), scopes, expires_at, rotated_from)).fetchone()
+    return row, key
 
 
 @router.post("/v1/admin/api-clients", status_code=201)
@@ -41,13 +52,78 @@ def create_client(body: ClientIn, caller: Caller = Depends(require("admin"))):
     bad = [s for s in body.scopes if s not in ALL_SCOPES]
     if bad:
         raise Problem(422, "unknown_scopes", str(bad))
-    key = f"dpdp_{secrets.token_urlsafe(32)}"
+    expires = datetime.now(UTC) + timedelta(days=body.expires_in_days) if body.expires_in_days else None
     with db.tx(caller.tenant_id, caller.actor) as cur:
-        row = cur.execute("""INSERT INTO core.api_clients (tenant_id, name, key_hash, scopes) VALUES (%s,%s,%s,%s)
-                             RETURNING client_id""", (caller.tenant_id, body.name, crypto.hash_api_key(key), body.scopes)).fetchone()
+        row, key = _issue(cur, caller.tenant_id, body.name, body.scopes, expires)
         audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="api_client.create",
-                     resource=f"api_client:{row['client_id']}", details={"name": body.name, "scopes": body.scopes})
-    return {"client_id": row["client_id"], "api_key": key, "note": "shown once; store it in your secret manager"}
+                     resource=f"api_client:{row['client_id']}",
+                     details={"name": body.name, "scopes": body.scopes, "expires_at": expires})
+    return {"client_id": row["client_id"], "api_key": key, "expires_at": row["expires_at"],
+            "note": "shown once; store it in your secret manager"}
+
+
+@router.get("/v1/admin/api-clients")
+def list_clients(caller: Caller = Depends(require("admin", "audit:read"))):
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        return cur.execute("""SELECT client_id, name, scopes, created_at, expires_at, last_used_at, revoked_at, revoked_by,
+                                     rotated_from,
+                                     CASE WHEN revoked_at IS NOT NULL OR NOT active THEN 'revoked'
+                                          WHEN expires_at IS NOT NULL AND expires_at <= now() THEN 'expired'
+                                          WHEN expires_at IS NOT NULL AND expires_at <= now() + interval '30 days'
+                                            THEN 'expiring' ELSE 'active' END AS state
+                                FROM core.api_clients ORDER BY created_at DESC""").fetchall()
+
+
+def _client(cur, client_id) -> dict:
+    c = cur.execute("SELECT * FROM core.api_clients WHERE client_id=%s FOR UPDATE", (client_id,)).fetchone()
+    if not c:
+        raise Problem(404, "client_not_found")
+    if c["revoked_at"] or not c["active"]:
+        raise Problem(409, "already_revoked")
+    return c
+
+
+@router.post("/v1/admin/api-clients/{client_id}/revoke")
+def revoke_client(client_id: uuid.UUID, caller: Caller = Depends(require("admin"))):
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        c = _client(cur, client_id)
+        if "admin" in c["scopes"]:
+            others = cur.execute("""SELECT count(*) AS n FROM core.api_clients WHERE 'admin' = ANY(scopes) AND active
+                                    AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+                                    AND client_id <> %s""", (client_id,)).fetchone()["n"]
+            if not others and caller.kind != "staff":
+                raise Problem(409, "last_admin_key", "create another admin key (or sign in with SSO) before revoking this one")
+        cur.execute("UPDATE core.api_clients SET revoked_at=now(), revoked_by=%s WHERE client_id=%s",
+                    (caller.actor, client_id))
+        audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="api_client.revoke",
+                     resource=f"api_client:{client_id}", details={"name": c["name"]})
+    auth.forget_key(bytes(c["key_hash"]))
+    return {"client_id": client_id, "status": "revoked"}
+
+
+class RotateIn(BaseModel):
+    grace_hours: int = Field(24, ge=0, le=720, description="how long the old key keeps working")
+    expires_in_days: int | None = Field(365, ge=1, le=3650)
+
+
+@router.post("/v1/admin/api-clients/{client_id}/rotate", status_code=201)
+def rotate_client(client_id: uuid.UUID, body: RotateIn | None = None, caller: Caller = Depends(require("admin"))):
+    """Issue a replacement key with the same scopes; the old key stops working after the grace period."""
+    body = body or RotateIn()
+    now = datetime.now(UTC)
+    with db.tx(caller.tenant_id, caller.actor) as cur:
+        c = _client(cur, client_id)
+        row, key = _issue(cur, caller.tenant_id, c["name"], c["scopes"],
+                          now + timedelta(days=body.expires_in_days) if body.expires_in_days else None, client_id)
+        old_until = now + timedelta(hours=body.grace_hours)
+        if c["expires_at"] is None or c["expires_at"] > old_until:
+            cur.execute("UPDATE core.api_clients SET expires_at=%s WHERE client_id=%s", (old_until, client_id))
+        audit.record(cur, caller.tenant_id, actor_type="user", actor_id=caller.actor, action="api_client.rotate",
+                     resource=f"api_client:{client_id}",
+                     details={"new_client_id": str(row["client_id"]), "old_key_valid_until": old_until})
+    auth.forget_key(bytes(c["key_hash"]))
+    return {"client_id": row["client_id"], "api_key": key, "expires_at": row["expires_at"],
+            "old_key_valid_until": old_until, "note": "shown once; store it in your secret manager"}
 
 
 class SubscriberIn(BaseModel):

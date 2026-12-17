@@ -2,15 +2,18 @@
 split into separate deployments (see deploy/helm) without changing their APIs."""
 from __future__ import annotations
 
+import hmac
+import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
-from dpdp.core import db
+from dpdp.core import db, observability
 from dpdp.core.errors import Problem, problem_handler
 from dpdp.modules import (
     admin,
@@ -32,7 +35,9 @@ async def lifespan(_: FastAPI):
     db.close_pool()
 
 
+# Zero external telemetry: FastAPI's built-in OpenTelemetry hooks are switched off (our own /metrics stays local).
 app = FastAPI(title="DPDP Compliance Platform", version="1.0.0", lifespan=lifespan,
+              telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
               description="Consent, rights, retention, breach and audit controls for the DPDP Act 2023 and DPDP Rules 2025.")
 app.add_exception_handler(Problem, problem_handler)
 
@@ -44,14 +49,42 @@ async def validation_handler(_, exc: RequestValidationError):
                                  "errors": exc.errors()})
 
 
+observability.configure_logging()
+_log = logging.getLogger("dpdp.http")
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
-    resp = await call_next(request)
+    rid = observability.incoming_request_id(request.headers.get("x-request-id"))
+    token = observability.request_id.set(rid)
+    t0 = time.perf_counter()
+    try:
+        resp = await call_next(request)
+    except Exception:
+        _log.exception("unhandled error on %s %s", request.method, request.url.path)
+        raise
+    finally:
+        observability.request_id.reset(token)
+    route = getattr(request.scope.get("route"), "path", "unmatched")
+    elapsed = time.perf_counter() - t0
+    observability.observe(request.method, route, resp.status_code, elapsed)
+    if resp.status_code >= 500 or elapsed > 1.0:
+        _log.warning("%s %s -> %s in %.0f ms (request %s)", request.method, route, resp.status_code, elapsed * 1000, rid)
+    resp.headers["X-Request-ID"] = rid
     resp.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cache-Control"] = resp.headers.get("Cache-Control", "no-store")
     resp.headers["Referrer-Policy"] = "no-referrer"
     return resp
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics(authorization: str | None = Header(default=None)):
+    """Prometheus scrape endpoint. Set DPDP_METRICS_TOKEN to require a bearer token; keep it off the public ingress."""
+    want = os.environ.get("DPDP_METRICS_TOKEN")
+    if want and not hmac.compare_digest((authorization or "").removeprefix("Bearer ").strip(), want):
+        raise Problem(401, "unauthenticated")
+    return PlainTextResponse(observability.render(), media_type="text/plain; version=0.0.4")
 
 
 @app.get("/healthz")

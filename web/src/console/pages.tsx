@@ -415,3 +415,33 @@ export function Governance() {
     </>
   );
 }
+
+// ------------------------------------------------------------------ API keys
+export function ApiKeys() {
+  const keys = useLoad(() => api.get("/v1/admin/api-clients"));
+  const a = useAction();
+  const [f, setF] = useState({ name: "", scopes: "consent:verify", expires_in_days: "365" });
+  const [shown, setShown] = useState<any>(null);
+  const reveal = (r: any) => { if (r) { setShown(r); keys.reload(); } };
+  return (
+    <>
+      <h2>API keys</h2>
+      <Err msg={a.error || keys.error} />
+      {shown && <div className="card"><p><strong>Copy this key now. It is not shown again.</strong></p><p className="mono">{shown.api_key}</p>
+        {shown.old_key_valid_until && <p className="muted">The old key keeps working until {fmt(shown.old_key_valid_until)}.</p>}
+        <button className="secondary" onClick={() => setShown(null)}>Done</button></div>}
+      <div className="card"><Table rows={keys.data} cols={[["Name", (k: any) => k.name], ["Scopes", (k: any) => <span className="mono">{k.scopes.join(" ")}</span>],
+        ["State", (k: any) => <Badge v={k.state === "active" ? "active" : k.state} />], ["Expires", (k: any) => fmt(k.expires_at)], ["Last used", (k: any) => fmt(k.last_used_at)],
+        ["", (k: any) => (k.state === "active" || k.state === "expiring") && <div className="row">
+          <button className="secondary" disabled={a.busy} onClick={() => a.run(() => api.post(`/v1/admin/api-clients/${k.client_id}/rotate`, { grace_hours: 24 })).then(reveal)}>Rotate</button>
+          <button className="danger" disabled={a.busy} onClick={() => confirm(`Revoke ${k.name}? Apps using it stop working.`) && a.run(() => api.post(`/v1/admin/api-clients/${k.client_id}/revoke`)).then(keys.reload)}>Revoke</button></div>]]} /></div>
+      <div className="card"><h3>New key</h3>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); a.run(() => api.post("/v1/admin/api-clients", { name: f.name, scopes: f.scopes.split(/[ ,]+/).filter(Boolean), expires_in_days: Number(f.expires_in_days) || null })).then(reveal); }}>
+          <input placeholder="Name, e.g. checkout-service" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required style={{ flex: 1 }} />
+          <input placeholder="Scopes" value={f.scopes} onChange={(e) => setF({ ...f, scopes: e.target.value })} style={{ flex: 2 }} />
+          <input type="number" min={1} title="Days until it expires" value={f.expires_in_days} onChange={(e) => setF({ ...f, expires_in_days: e.target.value })} style={{ width: 100 }} />
+          <button disabled={a.busy}>Create</button>
+        </form></div>
+    </>
+  );
+}

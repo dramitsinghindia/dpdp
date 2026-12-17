@@ -51,12 +51,42 @@ class Caller:
         return "admin" in self.scopes or scope in self.scopes
 
 
+# Successful API key lookups are cached briefly so the hot path (consent verify) does not hit the database for
+# authentication on every call. Revocation in this process takes effect at once (forget_key); other API processes
+# pick it up within AUTH_CACHE_SECONDS.
+AUTH_CACHE_SECONDS = float(os.environ.get("DPDP_AUTH_CACHE_SECONDS", "15"))
+_auth_cache: dict[bytes, tuple[float, dict]] = {}
+_last_touch: dict = {}
+TOUCH_EVERY = 300.0
+
+
+def forget_key(key_hash: bytes) -> None:
+    _auth_cache.pop(bytes(key_hash), None)
+
+
 def _api_key(key: str) -> Caller:
-    with db.unscoped() as cur:
-        row = cur.execute("SELECT * FROM core.authenticate(%s)", (crypto.hash_api_key(key),)).fetchone()
-    if not row:
-        raise Problem(401, "unauthenticated", "unknown or inactive API key, or the tenant is suspended")
+    h = crypto.hash_api_key(key)
+    now = time.monotonic()
+    hit = _auth_cache.get(h)
+    if hit and now - hit[0] < AUTH_CACHE_SECONDS:
+        row = hit[1]
+    else:
+        with db.unscoped() as cur:
+            row = cur.execute("SELECT * FROM core.authenticate(%s)", (h,)).fetchone()
+        if not row:
+            _auth_cache.pop(h, None)
+            raise Problem(401, "unauthenticated", "unknown, expired or revoked API key, or the tenant is suspended")
+        if len(_auth_cache) > 10_000:
+            _auth_cache.clear()
+        _auth_cache[h] = (now, row)
+    if row["expires_at"] is not None and row["expires_at"].timestamp() <= time.time():
+        _auth_cache.pop(h, None)
+        raise Problem(401, "unauthenticated", "unknown, expired or revoked API key, or the tenant is suspended")
     _rate_limit(row["tenant_id"], row["rate_limit_per_min"])
+    if now - _last_touch.get(row["client_id"], -1e9) > TOUCH_EVERY:
+        _last_touch[row["client_id"]] = now
+        with db.tx(row["tenant_id"], "auth") as cur:
+            cur.execute("UPDATE core.api_clients SET last_used_at=now() WHERE client_id=%s", (row["client_id"],))
     return Caller(row["client_id"], row["tenant_id"], row["name"], frozenset(row["scopes"]))
 
 

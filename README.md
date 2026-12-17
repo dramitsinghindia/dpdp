@@ -16,7 +16,7 @@ It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gap
 | Processors, inventory and RoPA | `dpdp/modules/registry.py`, `discovery.py` | Processor registry, DPA clause checks, attestation campaigns, risk scores, systems and data assets, lineage graph, generated RoPA, and PII classifiers for Aadhaar (Verhoeff), PAN, GSTIN, mobile, UPI, IFSC, cards and more |
 | SDF and audit readiness (Section 10, Rule 13) | `dpdp/modules/governance.py` | DPIA templates and approval gates, an algorithm register, the DPO dashboard, audit log search and chain verification, and a signed annual audit export (JSON or PDF) |
 | Security baseline (Rule 6) | `dpdp/core/*`, `migrations/` | Row-level security on every tenant table, append-only triggers and revoked privileges on the ledger and audit log, a per-tenant hash-chained audit log with Ed25519-signed Merkle checkpoints, AES-256-GCM field encryption with per-tenant keys, HMAC-signed webhooks, and scoped API keys |
-| Web UI | `web/` (React, built into `dpdp/static/ui`) | `/ui/console`: DPO console (dashboard, rights and grievances, breaches, consent and notices, retention and erasure, data map with lineage and RoPA CSV, processors, audit export). `/ui/portal/<tenant>`: principal portal (OTP sign-in, consents, withdraw, requests, guardian verification). `/ui/vendor/<token>`: processor attestation form |
+| Web UI | `web/` (React, built into `dpdp/static/ui`) | `/ui/console`: DPO console (dashboard, rights and grievances, breaches, consent and notices, retention and erasure, data map with lineage and RoPA CSV, processors, governance, API keys, audit export). `/ui/portal/<tenant>`: principal portal in English and Hindi (OTP sign-in, consents, withdraw, requests, guardian verification). `/ui/vendor/<token>`: processor attestation form |
 | Principal and vendor portals | `dpdp/modules/portal.py`, `verifiers.py` | Email or SMS OTP sign-in that never reveals whether an account exists (5 per hour, 5 attempts), short-lived signed sessions, guardian verification through DigiLocker, a virtual age token issuer, or a mock in non-production, and single-use attestation links |
 | Keys | `dpdp/core/kms.py`, `crypto.py` | Per-tenant data keys wrapped by a key-encryption key in Vault transit, a PKCS#11 HSM, or an environment key. Audit checkpoints are signed by the same provider. `POST /v1/admin/keys/rotate` and `/keys/rewrap` rotate keys without downtime |
 | Notifications | `dpdp/core/channels.py` | SMTP email and an HTTP SMS gateway with DLT template ids, retries and dead-lettering. With nothing configured, messages are written to `DPDP_OUTBOX_DIR` so you can test the flows |
@@ -64,7 +64,38 @@ If Docker Hub is unreachable, build with a mirror: `docker build --build-arg BAS
 | Guardian verification | `DPDP_DIGILOCKER_CLIENT_ID`, `_CLIENT_SECRET`, `_REDIRECT_URI`, `_AUTHORIZE_URL`, `_TOKEN_URL`, `_USERINFO_URL`, `_DOB_FIELD`; `DPDP_AGE_TOKEN_ISSUER`, `DPDP_AGE_TOKEN_PUBLIC_KEY_PEM` |
 | SaaS operator | `DPDP_OPERATOR_TOKEN_SHA256` (hex SHA-256 of the operator token; unset disables the operator API) |
 | Discovery | `DPDP_NER_MODEL` (optional spaCy model name for free-text scanning) |
+| Monitoring | `DPDP_LOG_FORMAT` (`json` default in production, or `text`), `DPDP_LOG_LEVEL`, `DPDP_METRICS_TOKEN` (bearer token for `/metrics`; unset leaves it open, so keep it off the public ingress) |
+| API keys | `DPDP_AUTH_CACHE_SECONDS` (default 15; how long a validated key is cached per process) |
+| Housekeeping | `DPDP_OTP_RETENTION_DAYS` (1), `DPDP_SESSION_RETENTION_DAYS` (7), `DPDP_DELIVERY_RETENTION_DAYS` (30), `DPDP_TIMER_RETENTION_DAYS` (90), `DPDP_NOTIFY_RETENTION_DAYS` (400, never below 365) |
 | Other | `DPDP_DB_POOL_MAX`, `DPDP_ENV`, `DPDP_PUBLIC_BASE_URL`, `DPDP_ALLOWED_EGRESS_HOSTS`, `DPDP_DSAR_SLA_DAYS`, `DPDP_VERIFY_CACHE_TTL` |
+
+### Demo data
+
+`python scripts/seed_demo.py --platform http://localhost:8000 --api-key <admin key> --customers 40` fills a new, empty tenant with notices, purposes, consents, withdrawals, rights requests, minors awaiting a guardian, processors, a legal hold, an algorithm with fairness tests, a DPIA and a breach drill, so every console and portal screen has something to show. It refuses a tenant that already has purposes.
+
+### API keys
+
+Keys expire (default 365 days, `expires_in_days` when issuing). The console's API keys page, or `GET /v1/admin/api-clients`, shows each key's state and last use. `POST /v1/admin/api-clients/{id}/rotate` issues a replacement and keeps the old key working for a grace period (default 24 hours). `POST .../revoke` stops a key at once, except the last admin key. Callers over their rate limit get 429 with `Retry-After`.
+
+### Monitoring
+
+Every response carries `X-Request-ID` (a valid incoming one is kept), and logs are JSON lines with that id. `GET /metrics` serves Prometheus text: request counts and latency by route, and consent decisions by outcome. Nothing is sent anywhere; you scrape it.
+
+### Housekeeping
+
+The worker deletes expired OTPs, verification sessions, delivered webhooks, fired timers and old notification copies once an hour, using the retention settings above. It never touches the audit log, the consent ledger or the erasure journal.
+
+### After a backup restore
+
+Restoring a backup can bring back people you already erased. Replay the erasure journal to fix that:
+
+```bash
+# a connected system (CRM, warehouse) was restored: list who it must erase again
+python scripts/replay_erasures.py system --platform https://privacy.example.in --system crm --since 2026-11-01T00:00:00Z
+# the platform's own database was restored: keep journal exports off-site, then re-shred from them
+python scripts/replay_erasures.py export --platform https://privacy.example.in --since 2026-11-01T00:00:00Z > journal.ndjson
+DPDP_OWNER_DSN=... python scripts/replay_erasures.py platform --tenant-slug acme journal.ndjson
+```
 
 ### Discovery scans
 
@@ -85,7 +116,7 @@ CI runs `ruff`, `bandit`, `pytest` against PostgreSQL 16, the TypeScript build, 
 
 ### Load test
 
-`python scripts/loadtest.py --base http://localhost:8000 --key <key> --seed --duration 60` seeds consents and hammers `GET /v1/consent/verify`, then prints throughput and p50/p95/p99 latency. It exits non-zero above `--p99-budget-ms`. In a small 2-worker dev container it sustained about 350 requests a second at p99 of about 150 ms. Measure on your own hardware before setting targets.
+`python scripts/loadtest.py --base http://localhost:8000 --key <key> --seed --duration 60` seeds consents and hammers `GET /v1/consent/verify`, then prints throughput and p50/p95/p99 latency. It exits non-zero above `--p99-budget-ms`. In a 4-core dev container with 2 workers it sustained about 546 requests a second at p50 56 ms and p99 94 ms (up from 366 at p99 148 ms before key, purpose and consent-state lookups were folded into fewer queries). Consent state itself is never cached, so a withdrawal takes effect on the next check. Measure on your own hardware before setting targets.
 
 ### Local development
 

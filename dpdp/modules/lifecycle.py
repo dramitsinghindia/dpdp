@@ -404,13 +404,15 @@ def erasure_receipt(body: ReceiptIn, caller: Caller = Depends(require("erasure:r
 
 
 @router.get("/v1/erasure/journal")
-def journal(since: datetime | None = None, caller: Caller = Depends(require("lifecycle:admin"))):
-    """Replayed by every system after a backup restore, before it goes live."""
+def journal(since: datetime | None = None, system: str | None = None,
+            caller: Caller = Depends(require("lifecycle:admin"))):
+    """Replayed by every system after a backup restore, before it goes live (scripts/replay_erasures.py)."""
     with db.tx(caller.tenant_id, caller.actor) as cur:
-        return cur.execute("""SELECT j.principal_token, s.code AS system, j.asset_ids, j.executed_at
+        return cur.execute("""SELECT j.cascade_id, j.principal_token, s.code AS system, j.asset_ids, j.executed_at
                               FROM lifecycle.erasure_journal j LEFT JOIN inventory.systems s USING (system_id)
-                              WHERE j.tenant_id=%s AND j.executed_at >= %s ORDER BY j.executed_at""",
-                           (caller.tenant_id, since or datetime(1970, 1, 1, tzinfo=UTC))).fetchall()
+                              WHERE j.tenant_id=%s AND j.executed_at >= %s AND (%s::text IS NULL OR s.code = %s)
+                              ORDER BY j.executed_at""",
+                           (caller.tenant_id, since or datetime(1970, 1, 1, tzinfo=UTC), system, system)).fetchall()
 
 
 # ============================================================== inactivity and notices

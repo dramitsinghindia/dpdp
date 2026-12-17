@@ -25,7 +25,7 @@ from dpdp.config import (
     RTL_LOCALES,
     settings,
 )
-from dpdp.core import audit, crypto, db, events
+from dpdp.core import audit, crypto, db, events, observability
 from dpdp.core.auth import Caller, require
 from dpdp.core.errors import Problem
 from dpdp.modules import identity
@@ -390,14 +390,33 @@ def _pending_guardian(cur: Cursor, tid, token: str, caller: Caller):
 
 
 # ============================================================== verify
+_PURPOSES: dict[tuple, tuple[float, dict | None]] = {}
+PURPOSE_CACHE_SECONDS = 30.0
+
+
+def _purpose_cached(cur: Cursor, tenant_id, code: str) -> dict | None:
+    """Purpose definitions change rarely; cache them briefly. Consent state itself is never cached."""
+    import time
+    key, now = (str(tenant_id), code), time.monotonic()
+    hit = _PURPOSES.get(key)
+    if hit and now - hit[0] < PURPOSE_CACHE_SECONDS:
+        return hit[1]
+    p = cur.execute("SELECT * FROM consent.purposes WHERE tenant_id=%s AND code=%s", (tenant_id, code)).fetchone()
+    if p is not None:  # never cache "unknown", so a newly created purpose works at once
+        if len(_PURPOSES) > 50_000:
+            _PURPOSES.clear()
+        _PURPOSES[key] = (now, p)
+    return p
+
+
 def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: datetime | None = None) -> dict:
     """The policy decision point. Never raises for unknown principals: absence of consent is a deny."""
-    p = cur.execute("SELECT * FROM consent.purposes WHERE tenant_id=%s AND code=%s", (tenant_id, purpose_code)).fetchone()
+    p = _purpose_cached(cur, tenant_id, purpose_code)
     base = {"purpose": purpose_code, "evaluated_at": datetime.now(UTC).isoformat(),
             "decision_ttl_seconds": settings().verify_cache_ttl}
     if not p or not p["active"]:
         return {**base, "decision": "deny", "reason": "unknown_purpose"}
-    principal = identity.resolve(cur, tenant_id, principal_ref)
+    principal = identity.resolve(cur, tenant_id, principal_ref, with_state_for=None if at else p["purpose_id"])
     flags = {"minor": bool(principal and principal["is_minor"]),
              "guardian_managed": bool(principal and (principal["is_minor"] or principal["disability_guardianship"]))}
     base["principal"] = flags
@@ -414,10 +433,9 @@ def decide(cur: Cursor, tenant_id, principal_ref: str, purpose_code: str, at: da
                             WHERE tenant_id=%s AND principal_token=%s AND purpose_id=%s AND recorded_at <= %s
                             ORDER BY consent_seq DESC LIMIT 1""",
                          (tenant_id, principal["principal_token"], p["purpose_id"], at)).fetchone()
-    else:
-        st = cur.execute("""SELECT status, consent_seq, artifact_id FROM consent.consent_state
-                            WHERE tenant_id=%s AND principal_token=%s AND purpose_id=%s""",
-                         (tenant_id, principal["principal_token"], p["purpose_id"])).fetchone()
+    else:  # current state came back with the principal in one round trip
+        st = ({"status": principal["_st_status"], "consent_seq": principal["_st_seq"], "artifact_id": principal["_st_artifact"]}
+              if principal["_st_status"] else None)
     if not st:
         return {**base, "decision": "deny", "reason": "no_consent"}
     if st["status"] != "granted":
@@ -432,7 +450,9 @@ def verify(principal_ref: str, purpose: str, at: datetime | None = None,
            caller: Caller = Depends(require("consent:verify"))):
     try:
         with db.tx(caller.tenant_id, caller.actor) as cur:
-            return decide(cur, caller.tenant_id, principal_ref, purpose, at)
+            d = decide(cur, caller.tenant_id, principal_ref, purpose, at)
+        observability.count("dpdp_consent_decisions_total", decision=d["decision"], reason=d.get("reason", d.get("basis", "")))
+        return d
     except Problem:
         raise
     except Exception:  # fail closed

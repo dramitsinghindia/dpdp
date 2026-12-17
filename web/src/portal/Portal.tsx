@@ -2,22 +2,31 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { Badge, Err, Field, fmtDate, useAction, useLoad } from "../ui";
+import { initialLang, Lang, LANGS, LOCALE_OF, T, translator } from "./i18n";
 
 const SKEY = "dpdp.portal.session";
 
 export default function Portal() {
   const { slug = "" } = useParams();
   const [session, setSession] = useState<string | null>(sessionStorage.getItem(SKEY));
+  const [lang, setLang] = useState<Lang>(initialLang());
+  const t = translator(lang);
+  document.documentElement.lang = LOCALE_OF[lang];
   const signOut = () => { sessionStorage.removeItem(SKEY); setSession(null); };
   return (
     <div className="portal">
-      {session ? <Dashboard slug={slug} token={session} onExpired={signOut} />
-               : <Login slug={slug} onSession={(t) => { sessionStorage.setItem(SKEY, t); setSession(t); }} />}
+      <div className="row" style={{ justifyContent: "flex-end" }}>
+        <label className="muted">{t("language")}{" "}
+          <select value={lang} onChange={(e) => { const l = e.target.value as Lang; localStorage.setItem("dpdp.portal.lang", l); setLang(l); }} style={{ width: "auto" }}>
+            {LANGS.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select></label>
+      </div>
+      {session ? <Dashboard slug={slug} token={session} onExpired={signOut} t={t} lang={lang} />
+               : <Login slug={slug} t={t} onSession={(tok) => { sessionStorage.setItem(SKEY, tok); setSession(tok); }} />}
     </div>
   );
 }
 
-function Login({ slug, onSession }: { slug: string; onSession: (t: string) => void }) {
+function Login({ slug, onSession, t }: { slug: string; onSession: (t: string) => void; t: T }) {
   const [identifier, setIdentifier] = useState("");
   const [challenge, setChallenge] = useState<string | null>(null);
   const [code, setCode] = useState("");
@@ -25,73 +34,71 @@ function Login({ slug, onSession }: { slug: string; onSession: (t: string) => vo
   const contact = useLoad(() => api.get(`/v1/public/${slug}/contact`, null), [slug]);
   return (
     <div className="card">
-      <h2>{contact.data?.data_fiduciary ?? "Privacy portal"}</h2>
-      <p className="muted">See and change how your personal data is used, make a request, or raise a grievance.</p>
+      <h2>{contact.data?.data_fiduciary ?? t("privacy_portal")}</h2>
+      <p className="muted">{t("intro")}</p>
       <Err msg={a.error} />
       {!challenge ? (
         <form onSubmit={async (e) => { e.preventDefault(); const r = await a.run(() => api.post(`/v1/portal/${slug}/login/start`, { identifier }, null)); if (r) setChallenge(r.challenge_id); }}>
-          <Field label="Email or mobile number you gave us"><input value={identifier} onChange={(e) => setIdentifier(e.target.value)} required autoComplete="username" /></Field>
-          <button disabled={a.busy}>Send code</button>
+          <Field label={t("identifier")}><input value={identifier} onChange={(e) => setIdentifier(e.target.value)} required autoComplete="username" /></Field>
+          <button disabled={a.busy}>{t("send_code")}</button>
         </form>
       ) : (
         <form onSubmit={async (e) => { e.preventDefault(); const r = await a.run(() => api.post(`/v1/portal/${slug}/login/verify`, { challenge_id: challenge, code }, null)); if (r) onSession(r.session); }}>
-          <p>If we hold data linked to <strong>{identifier}</strong>, we have sent a 6-digit code.</p>
-          <Field label="Code"><input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" pattern="\d{6}" required autoComplete="one-time-code" /></Field>
-          <div className="row"><button disabled={a.busy}>Sign in</button><button type="button" className="secondary" onClick={() => setChallenge(null)}>Back</button></div>
+          <p>{t("code_sent", { id: identifier })}</p>
+          <Field label={t("code")}><input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" pattern="\d{6}" required autoComplete="one-time-code" /></Field>
+          <div className="row"><button disabled={a.busy}>{t("sign_in")}</button><button type="button" className="secondary" onClick={() => setChallenge(null)}>{t("back")}</button></div>
         </form>
       )}
-      {contact.data && <p className="muted">Questions: {contact.data.contact?.email} {contact.data.contact?.phone}</p>}
+      {contact.data && <p className="muted">{t("questions")} {contact.data.contact?.email} {contact.data.contact?.phone}</p>}
     </div>
   );
 }
 
-function Dashboard({ slug, token, onExpired }: { slug: string; token: string; onExpired: () => void }) {
+function Dashboard({ slug, token, onExpired, t, lang }: { slug: string; token: string; onExpired: () => void; t: T; lang: Lang }) {
   const me = useLoad(() => api.get(`/v1/portal/${slug}/me`, token).catch((e) => { if (e.status === 401) onExpired(); throw e; }), [slug, token]);
   const a = useAction();
   const d = me.data;
-  if (!d) return <div className="card"><Err msg={me.error} />Loading…</div>;
+  if (!d) return <div className="card"><Err msg={me.error} />{t("loading")}</div>;
   const withdraw = (purposes: string[] | "all") => a.run(() => api.post(`/v1/portal/${slug}/me/consents/withdraw`, { purposes }, token)).then(me.reload);
-  const grant = (p: string) => a.run(() => api.post(`/v1/portal/${slug}/me/consents/grant`, { notice_code: "web_signup", purposes: [p], locale: d.locale }, token)).then(me.reload);
+  const grant = (p: string) => a.run(() => api.post(`/v1/portal/${slug}/me/consents/grant`, { notice_code: "web_signup", purposes: [p], locale: LOCALE_OF[lang] ?? d.locale }, token)).then(me.reload);
   return (
     <>
       <div className="row" style={{ justifyContent: "space-between" }}>
-        <h2>{d.data_fiduciary}</h2><button className="secondary" onClick={onExpired}>Sign out</button>
+        <h2>{d.data_fiduciary}</h2><button className="secondary" onClick={onExpired}>{t("sign_out")}</button>
       </div>
       <Err msg={a.error || me.error} />
       <div className="card">
-        <h3>How we use your data</h3>
-        <p className="muted">Each use needs your consent, except where the law allows it without consent. You can withdraw consent at any time; it takes effect immediately.</p>
+        <h3>{t("how_we_use")}</h3>
+        <p className="muted">{t("how_we_use_note")}</p>
         {d.consents.map((c: any) => (
           <div className="purpose" key={c.purpose}>
             <div>
-              <strong>{c.title}</strong> {c.is_essential && <span className="badge">needed for the service</span>}
-              <div className="muted">Data: {c.data_categories.join(", ")}{c.consent_manager_code ? ` · via consent manager ${c.consent_manager_code}` : ""}</div>
-              <div><Badge v={c.status ?? "not given"} /> {c.updated_at && <span className="muted">since {fmtDate(c.updated_at)}</span>}</div>
+              <strong>{c.title}</strong> {c.is_essential && <span className="badge">{t("needed")}</span>}
+              <div className="muted">{t("data")} {c.data_categories.join(", ")}{c.consent_manager_code ? ` · ${t("via_cm")} ${c.consent_manager_code}` : ""}</div>
+              <div><Badge v={c.status ?? "not given"} label={t(`s_${c.status ?? "not given"}` as any)} /> {c.updated_at && <span className="muted">{t("since")} {fmtDate(c.updated_at)}</span>}</div>
             </div>
             <div>
-              {c.status === "granted" && !c.is_essential && <button className="danger" disabled={a.busy} onClick={() => withdraw([c.purpose])}>Withdraw</button>}
-              {c.status !== "granted" && !d.is_minor && <button disabled={a.busy} onClick={() => grant(c.purpose)}>Give consent</button>}
+              {c.status === "granted" && !c.is_essential && <button className="danger" disabled={a.busy} onClick={() => withdraw([c.purpose])}>{t("withdraw")}</button>}
+              {c.status !== "granted" && !d.is_minor && <button disabled={a.busy} onClick={() => grant(c.purpose)}>{t("give_consent")}</button>}
             </div>
           </div>
         ))}
-        <p><button className="danger" disabled={a.busy} onClick={() => withdraw("all")}>Withdraw all optional consents</button></p>
+        <p><button className="danger" disabled={a.busy} onClick={() => withdraw("all")}>{t("withdraw_all")}</button></p>
         {d.legitimate_uses.length > 0 && <>
-          <h3>Uses allowed by law without consent</h3>
+          <h3>{t("legit_uses")}</h3>
           <ul>{d.legitimate_uses.map((l: any) => <li key={l.purpose}>{l.title} <span className="muted">({l.legitimate_use_clause})</span></li>)}</ul>
         </>}
       </div>
-      <Requests slug={slug} token={token} requests={d.requests} reload={me.reload} />
-      <Guardian slug={slug} token={token} children={d.children} />
-      <p className="muted">Data Protection Officer: {d.dpo_contact?.name} · {d.dpo_contact?.email} · {d.dpo_contact?.phone}.
-        If you are not satisfied with our response, you may complain to the Data Protection Board of India.</p>
+      <Requests slug={slug} token={token} requests={d.requests} reload={me.reload} t={t} />
+      <Guardian slug={slug} token={token} children={d.children} t={t} />
+      <p className="muted">{t("dpo")} {d.dpo_contact?.name} · {d.dpo_contact?.email} · {d.dpo_contact?.phone}. {t("board")}</p>
     </>
   );
 }
 
-const TYPES: [string, string][] = [["access", "Get a summary of my data"], ["correction", "Correct my data"], ["updating", "Update my data"],
-  ["completion", "Complete missing data"], ["erasure", "Erase my data"], ["nomination", "Nominate someone"], ["grievance", "Raise a grievance"]];
+const TYPES = ["access", "correction", "updating", "completion", "erasure", "nomination", "grievance"] as const;
 
-function Requests({ slug, token, requests, reload }: { slug: string; token: string; requests: any[]; reload: () => void }) {
+function Requests({ slug, token, requests, reload, t }: { slug: string; token: string; requests: any[]; reload: () => void; t: T }) {
   const [type, setType] = useState("access");
   const [text, setText] = useState("");
   const [nominee, setNominee] = useState({ name: "", mobile: "" });
@@ -104,27 +111,27 @@ function Requests({ slug, token, requests, reload }: { slug: string; token: stri
   };
   return (
     <div className="card">
-      <h3>Your requests</h3>
+      <h3>{t("your_requests")}</h3>
       {requests.length ? (
-        <table><thead><tr><th>Reference</th><th>Type</th><th>Status</th><th>Due by</th></tr></thead>
-          <tbody>{requests.map((r) => <tr key={r.request_id}><td className="mono">{r.reference_no}</td><td>{r.type}</td><td><Badge v={r.status} /></td><td>{fmtDate(r.due_at)}</td></tr>)}</tbody></table>
-      ) : <p className="muted">No requests yet.</p>}
-      <h3>Make a request</h3>
+        <table><thead><tr><th>{t("reference")}</th><th>{t("type")}</th><th>{t("status")}</th><th>{t("due_by")}</th></tr></thead>
+          <tbody>{requests.map((r) => <tr key={r.request_id}><td className="mono">{r.reference_no}</td><td>{t(`t_${r.type}` as any)}</td><td><Badge v={r.status} /></td><td>{fmtDate(r.due_at)}</td></tr>)}</tbody></table>
+      ) : <p className="muted">{t("no_requests")}</p>}
+      <h3>{t("make_request")}</h3>
       <Err msg={a.error} />
       <form onSubmit={submit}>
-        <Field label="What do you need?"><select value={type} onChange={(e) => setType(e.target.value)}>{TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+        <Field label={t("what_need")}><select value={type} onChange={(e) => setType(e.target.value)}>{TYPES.map((v) => <option key={v} value={v}>{t(`t_${v}`)}</option>)}</select></Field>
         {type === "nomination" ? (<>
-          <Field label="Nominee name"><input value={nominee.name} onChange={(e) => setNominee({ ...nominee, name: e.target.value })} required /></Field>
-          <Field label="Nominee mobile"><input value={nominee.mobile} onChange={(e) => setNominee({ ...nominee, mobile: e.target.value })} required /></Field>
-        </>) : <Field label="Details (optional)"><textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
-        {type === "erasure" && <p className="muted">We will erase your data and ask our processors to do the same, except where another law requires us to keep it.</p>}
-        <button disabled={a.busy}>Submit</button>
+          <Field label={t("nominee_name")}><input value={nominee.name} onChange={(e) => setNominee({ ...nominee, name: e.target.value })} required /></Field>
+          <Field label={t("nominee_mobile")}><input value={nominee.mobile} onChange={(e) => setNominee({ ...nominee, mobile: e.target.value })} required /></Field>
+        </>) : <Field label={t("details_optional")}><textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {type === "erasure" && <p className="muted">{t("erasure_note")}</p>}
+        <button disabled={a.busy}>{t("submit")}</button>
       </form>
     </div>
   );
 }
 
-function Guardian({ slug, token, children }: { slug: string; token: string; children: string[] }) {
+function Guardian({ slug, token, children, t }: { slug: string; token: string; children: string[]; t: T }) {
   const [childRef, setChildRef] = useState("");
   const [method, setMethod] = useState("digilocker");
   const a = useAction();
@@ -135,14 +142,14 @@ function Guardian({ slug, token, children }: { slug: string; token: string; chil
   };
   return (
     <div className="card">
-      <h3>Consent for a child</h3>
-      {children.length > 0 && <p>You are a verified guardian for {children.length} account(s).</p>}
-      <p className="muted">If your child has asked to use our service, verify that you are their parent. We check you are an adult through DigiLocker or an age token; we do not store your documents.</p>
+      <h3>{t("child_consent")}</h3>
+      {children.length > 0 && <p>{t("guardian_of", { n: children.length })}</p>}
+      <p className="muted">{t("guardian_note")}</p>
       <Err msg={a.error} />
       <form onSubmit={start} className="row">
-        <input style={{ flex: 2 }} placeholder="Child's account ID from the request" value={childRef} onChange={(e) => setChildRef(e.target.value)} required />
-        <select style={{ flex: 1 }} value={method} onChange={(e) => setMethod(e.target.value)}><option value="digilocker">DigiLocker</option><option value="mock">Test verifier (dev)</option></select>
-        <button disabled={a.busy}>Verify me</button>
+        <input style={{ flex: 2 }} placeholder={t("child_id")} value={childRef} onChange={(e) => setChildRef(e.target.value)} required />
+        <select style={{ flex: 1 }} value={method} onChange={(e) => setMethod(e.target.value)}><option value="digilocker">DigiLocker</option><option value="mock">{t("test_verifier")}</option></select>
+        <button disabled={a.busy}>{t("verify_me")}</button>
       </form>
     </div>
   );

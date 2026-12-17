@@ -50,11 +50,11 @@ export function Table<T extends Record<string, any>>({ rows, cols, empty = "Noth
 export const fmt = (d?: string | null) => (d ? new Date(d).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—");
 export const fmtDate = (d?: string | null) => (d ? new Date(d).toLocaleDateString("en-IN", { dateStyle: "medium" }) : "—");
 
-export function Badge({ v }: { v: string | null | undefined }) {
-  const good = ["granted", "fulfilled", "completed", "sent", "approved", "active", "verified", "report_filed", "closed", "done", "valid"];
-  const warn = ["pending", "in_progress", "awaiting_processor", "triage", "contained", "draft", "running", "awaiting_notice", "on_hold", "onboarding", "partially_fulfilled", "partially_completed", "intimated"];
+export function Badge({ v, label }: { v: string | null | undefined; label?: string }) {
+  const good = ["granted", "fulfilled", "completed", "sent", "approved", "active", "verified", "report_filed", "closed", "done", "valid", "passed"];
+  const warn = ["pending", "in_progress", "awaiting_processor", "triage", "contained", "draft", "running", "awaiting_notice", "on_hold", "onboarding", "partially_fulfilled", "partially_completed", "intimated", "expiring", "drill", "open", "evidence_ready"];
   const cls = v && good.includes(v) ? "good" : v && warn.includes(v) ? "warn" : v ? "bad" : "";
-  return <span className={`badge ${cls}`}>{v ?? "none"}</span>;
+  return <span className={`badge ${cls}`}>{label ?? v ?? "none"}</span>;
 }
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {

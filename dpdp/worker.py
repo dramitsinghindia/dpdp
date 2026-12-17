@@ -13,7 +13,7 @@ import time
 import urllib.error
 from datetime import UTC, datetime, timedelta
 
-from dpdp.core import audit, channels, crypto, db, events, net, worm
+from dpdp.core import audit, channels, crypto, db, events, housekeeping, net, worm
 from dpdp.modules import breach, consent, governance, lifecycle, rights
 
 log = logging.getLogger("dpdp.worker")
@@ -157,8 +157,10 @@ def run_once(now: datetime | None = None, checkpoint: bool = True, sender=_post)
         try:  # one tenant's failure must not stop the others
             r = {"timers": run_timers(tid, now), "majority": run_majority(tid, now), **run_sweeps(tid, now),
                  **run_deliveries(tid, now, sender), **run_notifications(tid, now), "sdf_cycle": run_sdf(tid, now)}
-            if checkpoint:
+            if checkpoint:  # hourly by default
                 r["checkpoint"] = run_checkpoint(tid)
+                with db.tx(tid, "worker") as cur:
+                    r["housekeeping"] = housekeeping.run(cur, tid, now)
         except Exception as e:  # noqa: BLE001
             log.exception("worker pass failed for tenant %s", tid)
             r = {"error": str(e)[:300]}
@@ -167,7 +169,8 @@ def run_once(now: datetime | None = None, checkpoint: bool = True, sender=_post)
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    from dpdp.core import observability
+    observability.configure_logging()
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--interval", type=int, default=30)

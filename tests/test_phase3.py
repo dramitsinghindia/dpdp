@@ -243,3 +243,16 @@ def test_otp_start_never_reveals_accounts(seeded):
     unknown = api.c.post(f"/v1/portal/{api.slug}/login/start", json={"identifier": "nobody@example.com"})
     assert {r.status_code for r in known} == {200} and unknown.status_code == 200
     assert set(known[-1].json()) == set(unknown.json())  # same shape, even past the hourly limit
+
+
+def test_demo_seed_runs_clean(client):
+    """The demo seed exercises most write APIs end to end."""
+    import seed_demo
+    from conftest import _tenant
+    _, key = _tenant("demoseed")
+    out = seed_demo.seed(seed_demo.Client("", key, http=client), customers=35)
+    assert out["customers"] == 35 and out["notice_locales"] == 23
+    h = {"Authorization": f"Bearer {key}"}
+    dash = client.get("/v1/dashboard", headers=h).json()
+    assert dash["consent"]["principals"] >= 33
+    assert len(client.get("/v1/rights/requests", headers=h).json()) >= 4
