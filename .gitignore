@@ -9,3 +9,4 @@ site/
 deploy/compose/.env
 deploy/compose/tls/
 dist/
+deploy/ansible/collections/
