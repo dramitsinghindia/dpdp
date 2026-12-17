@@ -1,0 +1,31 @@
+---
+- name: Backup folder (postgres only)
+  ansible.builtin.file:
+    path: "{{ backup_dir }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+
+- name: Backup script
+  ansible.builtin.template:
+    src: dpdp-backup.sh.j2
+    dest: /usr/local/sbin/dpdp-backup
+    mode: "0750"
+
+- name: Backup service and daily timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop: [dpdp-backup.service, dpdp-backup.timer]
+  notify: Reload systemd
+
+- name: Apply systemd changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the timer
+  ansible.builtin.systemd_service:
+    name: dpdp-backup.timer
+    state: started
+    enabled: true

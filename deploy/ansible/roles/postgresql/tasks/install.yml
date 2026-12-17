@@ -1,0 +1,44 @@
+---
+- name: PGDG repository (Debian family)
+  when: pg_debian and not (dpdp_airgap | default(false))
+  block:
+    - name: PGDG repository
+      ansible.builtin.deb822_repository:
+        name: pgdg
+        types: [deb]
+        uris: https://apt.postgresql.org/pub/repos/apt
+        suites: ["{{ ansible_distribution_release }}-pgdg"]
+        components: [main]
+        signed_by: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    - name: Refresh the package index
+      ansible.builtin.apt:
+        update_cache: true
+      changed_when: false
+
+- name: PGDG repository (Red Hat family)
+  ansible.builtin.dnf:
+    name: "{{ pg_rpm_base }}/EL-{{ ansible_distribution_major_version }}-{{ ansible_architecture }}/pgdg-redhat-repo-latest.noarch.rpm"
+    disable_gpg_check: true    # the repo package installs the key; packages from it are checked
+    state: present
+  vars:
+    pg_rpm_base: https://download.postgresql.org/pub/repos/yum/reporpms
+  when: not pg_debian and not (dpdp_airgap | default(false))
+
+- name: Install the server and the Python driver Ansible uses
+  ansible.builtin.package:
+    name: "{{ ['postgresql-' ~ pg_version, 'python3-psycopg2'] if pg_debian else ['postgresql' ~ pg_version ~ '-server', 'python3-psycopg2'] }}"
+    state: present
+  when: not (dpdp_airgap | default(false))
+
+- name: Initialise the data folder (Red Hat family)
+  ansible.builtin.command: "{{ pg_bin }}/postgresql-{{ pg_version }}-setup initdb"
+  args:
+    creates: "{{ pg_data_dir }}/PG_VERSION"
+  when: not pg_debian and pg_role == 'primary'
+
+- name: Settings folder
+  ansible.builtin.file:
+    path: "{{ pg_conf_dir }}/conf.d"
+    state: directory
+    owner: postgres
+    mode: "0750"

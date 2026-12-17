@@ -1,0 +1,71 @@
+---
+- name: Docker repository (Debian family)
+  when: ansible_os_family == 'Debian' and not (dpdp_airgap | default(false))
+  block:
+    - name: Add the Docker repository
+      ansible.builtin.deb822_repository:
+        name: docker
+        types: [deb]
+        uris: "https://download.docker.com/linux/{{ ansible_distribution | lower }}"
+        suites: ["{{ ansible_distribution_release }}"]
+        components: [stable]
+        architectures: ["{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"]
+        signed_by: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    - name: Refresh the package index
+      ansible.builtin.apt:
+        update_cache: true
+      changed_when: false
+
+- name: Docker repository (Red Hat family)
+  ansible.builtin.yum_repository:
+    name: docker-ce
+    description: Docker CE
+    baseurl: "https://download.docker.com/linux/rhel/$releasever/$basearch/stable"
+    gpgkey: https://download.docker.com/linux/rhel/gpg
+    gpgcheck: true
+  when: ansible_os_family == 'RedHat' and not (dpdp_airgap | default(false))
+
+- name: Install Docker from the repository
+  ansible.builtin.package:
+    name: "{{ docker_packages }}"
+    state: present
+  when: not (dpdp_airgap | default(false))
+
+- name: Install Docker from the air-gapped bundle
+  when: dpdp_airgap | default(false)
+  block:
+    - name: Copy the OS packages from the bundle
+      ansible.builtin.copy:
+        src: "{{ dpdp_airgap_source }}/packages/{{ ansible_os_family | lower }}/"
+        dest: "{{ dpdp_airgap_bundle_dir }}/packages/{{ ansible_os_family | lower }}/"
+        mode: "0644"
+      when: dpdp_airgap_source is defined
+    - name: Find the bundled packages
+      ansible.builtin.find:
+        paths: "{{ dpdp_airgap_bundle_dir }}/packages/{{ ansible_os_family | lower }}"
+        patterns: ["*.deb", "*.rpm"]
+      register: docker_offline
+    - name: Install the bundled .deb packages
+      ansible.builtin.apt:
+        deb: "{{ item.path }}"
+      loop: "{{ docker_offline.files | selectattr('path', 'match', '.*\\.deb$') | list }}"
+      when: ansible_os_family == 'Debian'
+    - name: Install the bundled .rpm packages
+      ansible.builtin.dnf:
+        name: "{{ docker_offline.files | map(attribute='path') | list }}"
+        disable_gpg_check: false
+        state: present
+      when: ansible_os_family == 'RedHat' and docker_offline.files | length > 0
+
+- name: Docker daemon settings
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: "{{ docker_daemon | to_nice_json }}\n"
+    mode: "0644"
+  notify: Restart docker
+
+- name: Start Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    state: started
+    enabled: true

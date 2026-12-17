@@ -1,0 +1,105 @@
+# Alert rules for the DPDP platform. Loaded by the bundled Prometheus (Compose and Helm), or add this file to your
+# own Prometheus. Compliance gauges come from every API replica, so rules fold them with max by (...).
+groups:
+  - name: dpdp-deadlines
+    rules:
+      - alert: DpdpRightsRequestOverdue
+        expr: max by (tenant, regime) (dpdp_rights_requests_overdue) > 0
+        for: 15m
+        labels: { severity: critical, team: privacy }
+        annotations:
+          summary: "{{ $value }} {{ $labels.regime }} rights request(s) past the deadline ({{ $labels.tenant }})"
+          description: "Open the console's Rights & grievances page with 'Past due only' ticked. Extend or pause only where the law allows."
+      - alert: DpdpRightsRequestsDueSoon
+        expr: max by (tenant, regime) (dpdp_rights_requests_due_7d) > 0
+        for: 1h
+        labels: { severity: warning, team: privacy }
+        annotations:
+          summary: "{{ $value }} {{ $labels.regime }} rights request(s) due within 7 days ({{ $labels.tenant }})"
+      - alert: DpdpBreachNotificationOverdue
+        expr: max by (tenant, regime, recipient) (dpdp_breach_duties_overdue) > 0
+        for: 5m
+        labels: { severity: critical, team: privacy }
+        annotations:
+          summary: "Breach notification to {{ $labels.recipient }} under {{ $labels.regime }} is overdue ({{ $labels.tenant }})"
+          description: "Record the notification on the breach page, or dismiss the duty with a reason if it does not apply."
+      - alert: DpdpCertInReportDueSoon
+        expr: max by (tenant, recipient) (dpdp_breach_duty_next_due_seconds{regime="cert_in"}) < 7200
+        labels: { severity: critical, team: security }
+        annotations:
+          summary: "CERT-In incident report due in under 2 hours ({{ $labels.tenant }})"
+          description: "CERT-In Directions 2022 require the report within 6 hours of noticing the incident. Use the CERT-In facts button on the breach page."
+      - alert: DpdpComplianceScoreLow
+        expr: max by (tenant, regime) (dpdp_compliance_score) < 70
+        for: 1d
+        labels: { severity: warning, team: privacy }
+        annotations:
+          summary: "{{ $labels.regime }} compliance score is {{ $value }}% ({{ $labels.tenant }})"
+          description: "The console's compliance overview lists each failing check with a link to fix it."
+  - name: dpdp-integrity
+    rules:
+      - alert: DpdpAuditChainBroken
+        expr: min by (tenant) (dpdp_audit_chain_valid) == 0
+        labels: { severity: critical, team: security }
+        annotations:
+          summary: "Audit log hash chain failed verification ({{ $labels.tenant }})"
+          description: "Someone or something changed audit rows. Preserve the database, run POST /v1/audit/verify, and follow the incident runbook."
+      - alert: DpdpAuditCheckpointStale
+        expr: max by (tenant) (dpdp_audit_checkpoint_age_seconds) > 7200
+        for: 30m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "No signed audit checkpoint for over 2 hours ({{ $labels.tenant }}): is the worker running?"
+      - alert: DpdpComplianceMetricsFailing
+        expr: max(dpdp_compliance_metrics_errors) > 0 or max(dpdp_compliance_metrics_up) == 0
+        for: 15m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "Compliance metrics could not be computed; check the API logs"
+  - name: dpdp-platform
+    rules:
+      - alert: DpdpApiDown
+        expr: sum(up{job="dpdp-api"}) == 0
+        for: 2m
+        labels: { severity: critical, team: platform }
+        annotations:
+          summary: "No DPDP API replica is answering scrapes"
+      - alert: DpdpHighErrorRate
+        expr: |
+          sum(rate(dpdp_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(dpdp_http_requests_total[5m])), 1e-9) > 0.05
+        for: 10m
+        labels: { severity: critical, team: platform }
+        annotations:
+          summary: "More than 5% of API requests are failing with 5xx"
+      - alert: DpdpSlowResponses
+        expr: histogram_quantile(0.95, sum by (le) (rate(dpdp_http_request_seconds_bucket[5m]))) > 1.5
+        for: 15m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "p95 API latency is above 1.5 s"
+      - alert: DpdpWorkerBehind
+        expr: sum(max by (tenant) (dpdp_timers_overdue)) > 0
+        for: 10m
+        labels: { severity: critical, team: platform }
+        annotations:
+          summary: "Timers are firing late: the worker is stopped or behind"
+          description: "SLA clocks, erasure waits and breach reminders depend on the worker. Check its logs and replicas."
+      - alert: DpdpWebhookDeliveriesDead
+        expr: sum by (tenant) (max by (tenant, status) (dpdp_webhook_deliveries{status="dead"})) > 0
+        for: 5m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "{{ $value }} webhook deliveries gave up ({{ $labels.tenant }}): a downstream system missed consent or erasure events"
+      - alert: DpdpPostgresDown
+        expr: max(pg_up) == 0
+        for: 1m
+        labels: { severity: critical, team: platform }
+        annotations:
+          summary: "PostgreSQL is not reachable from the exporter"
+      - alert: DpdpReplicaLagging
+        expr: max(pg_replication_lag_seconds) > 300
+        for: 10m
+        labels: { severity: warning, team: platform }
+        annotations:
+          summary: "The PostgreSQL read replica is more than 5 minutes behind"

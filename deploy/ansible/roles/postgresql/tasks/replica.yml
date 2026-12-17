@@ -1,0 +1,40 @@
+---
+- name: Is this already a standby?
+  ansible.builtin.stat:
+    path: "{{ pg_data_dir }}/standby.signal"
+  register: pg_standby
+
+- name: Clone the primary with pg_basebackup
+  when: not pg_standby.stat.exists
+  block:
+    - name: Stop PostgreSQL
+      ansible.builtin.systemd_service:
+        name: "{{ pg_service }}"
+        state: stopped
+    - name: Empty the data folder
+      ansible.builtin.file:
+        path: "{{ pg_data_dir }}"
+        state: absent
+    - name: Recreate the data folder
+      ansible.builtin.file:
+        path: "{{ pg_data_dir }}"
+        state: directory
+        owner: postgres
+        mode: "0700"
+    - name: Base backup from the primary (creates the replication slot and standby settings)
+      ansible.builtin.command: >-
+        {{ pg_bin }}/pg_basebackup -h {{ pg_primary_host }} -U replicator -D {{ pg_data_dir }}
+        -X stream -R -C -S {{ pg_replication_slot }} --checkpoint=fast
+      environment:
+        PGPASSWORD: "{{ vault_replication_password }}"
+        PGSSLMODE: require
+      become: true
+      become_user: postgres
+      changed_when: true
+      no_log: true
+
+- name: Start the standby
+  ansible.builtin.systemd_service:
+    name: "{{ pg_service }}"
+    state: started
+    enabled: true

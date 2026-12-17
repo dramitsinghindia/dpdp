@@ -1,0 +1,9 @@
+---
+# CERT-In Directions (i): synchronise to NIC or NPL time servers (or a source traceable to them).
+common_ntp_servers: [samay1.nic.in, samay2.nic.in, time.nplindia.org]
+common_timezone: Asia/Kolkata
+common_ssh_port: 22
+common_admin_cidrs: "{{ dpdp_admin_cidrs | default(['10.0.0.0/8']) }}"
+common_open_ports: []           # filled per group below
+common_auto_updates: true
+common_packages: [chrony, auditd, curl, ca-certificates, gnupg, rsync, logrotate]

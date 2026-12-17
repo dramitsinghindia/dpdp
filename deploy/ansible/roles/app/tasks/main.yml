@@ -1,0 +1,106 @@
+---
+- name: Folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0750"
+  loop:
+    - "{{ app_root }}/compose/nginx"
+    - "{{ app_root }}/helm/dpdp-platform/files"
+
+- name: Compose files and the proxy settings
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../compose/{{ item }}"
+    dest: "{{ app_root }}/compose/{{ item }}"
+    mode: "0644"
+  loop: [docker-compose.prod.yml, nginx/dpdp.conf.template, nginx/proxy.inc]
+  notify: Restart the stack
+
+- name: Monitoring settings and dashboards
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../helm/dpdp-platform/files/monitoring"
+    dest: "{{ app_root }}/helm/dpdp-platform/files/"
+    mode: "0644"
+    directory_mode: "0755"
+  notify: Restart the stack
+
+- name: Link the certificates into the Compose folder
+  ansible.builtin.file:
+    src: "{{ app_root }}/tls"
+    dest: "{{ app_root }}/compose/tls"
+    state: link
+
+- name: Settings and secrets (.env, readable by root only)
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ app_root }}/compose/.env"
+    mode: "0600"
+  no_log: true
+  notify: Restart the stack
+
+- name: Load images from the air-gapped bundle
+  when: dpdp_airgap | default(false)
+  block:
+    - name: Copy the image archives from the bundle
+      ansible.builtin.copy:
+        src: "{{ dpdp_airgap_source }}/images/"
+        dest: "{{ dpdp_airgap_bundle_dir }}/images/"
+        mode: "0600"
+      when: dpdp_airgap_source is defined
+    - name: Find the image archives
+      ansible.builtin.find:
+        paths: "{{ dpdp_airgap_bundle_dir }}/images"
+        patterns: ["*.tar", "*.tar.gz"]
+      register: app_images
+    - name: Load each image
+      community.docker.docker_image_load:
+        path: "{{ item.path }}"
+      loop: "{{ app_images.files }}"
+      loop_control: { label: "{{ item.path | basename }}" }
+
+- name: Sign in to the private registry
+  community.docker.docker_login:
+    registry_url: "{{ app_registry }}"
+    username: "{{ app_registry_user }}"
+    password: "{{ vault_registry_password }}"
+  when: not (dpdp_airgap | default(false)) and app_registry_user | length > 0
+  no_log: true
+
+- name: Pull images
+  ansible.builtin.command: "{{ app_compose }} pull --quiet"
+  when: not (dpdp_airgap | default(false))
+  register: app_pull
+  changed_when: "'Pulled' in app_pull.stderr"
+
+- name: Run database migrations (first app host only)
+  ansible.builtin.command: "{{ app_compose }} run --rm migrate"
+  when: inventory_hostname == ansible_play_hosts_all[0]
+  register: app_migrate
+  changed_when: "'nothing new' not in app_migrate.stdout"
+
+- name: Start or update the stack
+  ansible.builtin.command: "{{ app_compose }} up -d --remove-orphans --wait --wait-timeout 180 api worker proxy {{ app_monitoring_services }}"
+  vars:
+    app_monitoring_services: >-
+      {{ ('pgbouncer ' if dpdp_pooler | default(false) else '') ~ ('prometheus grafana postgres-exporter' if app_monitoring_here else '') }}
+  register: app_up
+  changed_when: "'Started' in app_up.stderr or 'Recreated' in app_up.stderr"
+
+- name: Open HTTPS to everyone and HTTP for the redirect
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: open_port
+  vars:
+    open_port: "{{ item }}"
+    open_sources: [0.0.0.0/0]
+  loop: [443, 80]
+
+- name: The API answers through the proxy
+  ansible.builtin.uri:
+    url: "https://127.0.0.1/healthz"
+    headers: { Host: "{{ dpdp_hostname }}" }
+    validate_certs: false
+  register: app_health
+  retries: 10
+  delay: 6
+  until: app_health.status == 200

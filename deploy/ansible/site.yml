@@ -1,0 +1,42 @@
+---
+# Full install or upgrade, safe to re-run:
+#   ansible-playbook -i inventories/prod/hosts.yml site.yml --ask-vault-pass
+# Air-gapped hosts: set dpdp_airgap: true and copy the bundle first (see docs/operations/ansible.md).
+- name: Check settings
+  hosts: all
+  gather_facts: false
+  tags: [always]
+  tasks:
+    - name: Secrets come from Ansible Vault
+      ansible.builtin.assert:
+        that:
+          - vault_postgres_password | default('') | length >= 16
+          - vault_dpdp_app_password | default('') | length >= 16
+          - vault_dpdp_master_key | default('') | length > 0
+          - vault_dpdp_signing_seed | default('') | length > 0
+          - (groups['dpdp_db_replica'] | default([]) | length == 0) or (vault_replication_password | default('') | length >= 16)
+          - (not dpdp_monitoring | default(false)) or (vault_grafana_admin_password | default('') | length >= 12)
+        fail_msg: "Fill in group_vars/all/vault.yml (see vault.yml.example) and encrypt it with ansible-vault."
+        quiet: true
+      no_log: true
+
+- name: Harden every host
+  hosts: all
+  become: true
+  roles: [common]
+
+- name: PostgreSQL primary
+  hosts: dpdp_db_primary
+  become: true
+  roles: [{ role: postgresql, vars: { pg_role: primary } }, backup]
+
+- name: PostgreSQL streaming replica
+  hosts: dpdp_db_replica
+  become: true
+  roles: [{ role: postgresql, vars: { pg_role: replica } }]
+
+- name: Application hosts
+  hosts: dpdp_app
+  become: true
+  serial: 1                    # roll one host at a time; migrations run once, on the first
+  roles: [docker, tls, app]

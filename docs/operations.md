@@ -13,7 +13,7 @@
 ## Monitoring
 
 - **Logs** are JSON lines in production (`DPDP_LOG_FORMAT`), each with the request id. Requests that fail with 5xx or take over a second are logged.
-- **Metrics** at `GET /metrics` in Prometheus format: requests and latency by route, and consent decisions by outcome. Protect it with `DPDP_METRICS_TOKEN` and keep it off the public ingress. Nothing is pushed anywhere.
+- **Metrics** at `GET /metrics` in Prometheus format: requests and latency by route, consent decisions by outcome, and compliance gauges per tenant (scores, overdue requests and breach duties, the audit chain). Protect it with `DPDP_METRICS_TOKEN` and keep it off the public ingress (the production proxy blocks it). Nothing is pushed anywhere. Ready-made Grafana dashboards and alert rules are in [Monitoring](operations-guide/monitoring.md).
 - **Dashboard** in the console: overdue requests, breach clocks, dead webhooks and unacknowledged withdrawals. The Cyber security page shows controls that are due.
 
 ## Upgrades
@@ -24,7 +24,7 @@
 
 ## Backups
 
-Use your normal PostgreSQL backups (for example pgBackRest with PITR). Also keep the key-encryption keys in Vault or the HSM backed up: without them the data keys cannot be unwrapped.
+The Ansible playbooks set up a daily dump (see [Linux servers with Ansible](operations-guide/ansible.md#backups-and-restore)). Otherwise use your normal PostgreSQL backups (for example pgBackRest with PITR). Also keep the key-encryption keys in Vault or the HSM backed up: without them the data keys cannot be unwrapped.
 
 ## After a backup restore
 

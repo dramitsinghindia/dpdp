@@ -1,0 +1,24 @@
+---
+- name: Server key
+  community.crypto.openssl_privatekey:
+    path: "{{ pg_conf_dir }}/server.key"
+    type: ECC
+    curve: secp384r1
+    owner: postgres
+    mode: "0600"
+- name: Server CSR
+  community.crypto.openssl_csr_pipe:
+    privatekey_path: "{{ pg_conf_dir }}/server.key"
+    common_name: "{{ inventory_hostname }}"
+  register: pg_csr
+  changed_when: false
+- name: Server certificate (self-signed, internal network only)
+  community.crypto.x509_certificate:
+    path: "{{ pg_conf_dir }}/server.crt"
+    csr_content: "{{ pg_csr.csr }}"
+    privatekey_path: "{{ pg_conf_dir }}/server.key"
+    provider: selfsigned
+    selfsigned_not_after: "+1095d"
+    owner: postgres
+    mode: "0644"
+  notify: Restart postgresql

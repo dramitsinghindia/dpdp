@@ -74,6 +74,8 @@ All settings are environment variables, read once at start-up. In Kubernetes, pu
 | `DPDP_LOG_FORMAT` | `json` in production | `json` or `text` |
 | `DPDP_LOG_LEVEL` | `INFO` | |
 | `DPDP_METRICS_TOKEN` | | Bearer token for `/metrics`. Unset leaves it open, so keep it off the public ingress |
+| `DPDP_METRICS_COMPLIANCE` | `1` | `0` turns off the per-tenant compliance gauges on `/metrics` |
+| `DPDP_METRICS_COMPLIANCE_TTL` | `60` | Seconds the compliance gauges are cached between scrapes |
 | `DPDP_OTP_RETENTION_DAYS` | 1 | One-time codes |
 | `DPDP_SESSION_RETENTION_DAYS` | 7 | Guardian verification sessions |
 | `DPDP_DELIVERY_RETENTION_DAYS` | 30 | Delivered webhooks. Never below 180 days when the CERT-In pack is on |

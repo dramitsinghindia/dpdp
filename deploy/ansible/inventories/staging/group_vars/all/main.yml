@@ -1,0 +1,13 @@
+dpdp_env_name: staging
+dpdp_hostname: privacy-staging.example.in
+dpdp_version: "1.5.0"
+dpdp_image: "ghcr.io/dramitsinghindia/dpdp:{{ dpdp_version }}"
+dpdp_airgap: false
+dpdp_api_replicas: 2
+dpdp_worker_replicas: 1
+dpdp_pooler: false
+dpdp_monitoring: true
+dpdp_tls_cert_src: ""
+dpdp_tls_key_src: ""
+dpdp_admin_cidrs: [10.0.0.0/8]
+dpdp_backup_retention_days: 14

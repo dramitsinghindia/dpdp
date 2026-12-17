@@ -1,0 +1,21 @@
+#!/bin/sh
+# Managed by Ansible (dpdp). A consistent pg_dump of the dpdp database plus roles, checksummed,
+# optionally encrypted to a GPG public key and copied off the host. Restores: see docs/operations.md.
+set -eu
+umask 077
+dir="{{ backup_dir }}"
+stamp=$(date +%Y%m%dT%H%M%S)
+out="$dir/dpdp-$stamp.dump"
+pg_dump --format=custom --compress=6 --dbname=dpdp --file="$out"
+pg_dumpall --globals-only --no-role-passwords > "$dir/globals-$stamp.sql"
+{% if backup_gpg_recipient %}
+for f in "$out" "$dir/globals-$stamp.sql"; do
+  gpg --batch --yes --trust-model always --recipient "{{ backup_gpg_recipient }}" --output "$f.gpg" --encrypt "$f" && rm -f "$f"
+done
+{% endif %}
+( cd "$dir" && sha256sum *"$stamp"* > "SHA256SUMS-$stamp" )
+find "$dir" -type f -mtime +{{ backup_retention_days }} -delete
+{% if backup_rsync_target %}
+rsync -a --delete-after "$dir/" "{{ backup_rsync_target }}"
+{% endif %}
+echo "dpdp backup $stamp done"

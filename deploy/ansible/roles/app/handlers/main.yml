@@ -1,0 +1,4 @@
+---
+- name: Restart the stack
+  ansible.builtin.command: "{{ app_compose }} up -d --force-recreate --wait --wait-timeout 180 api worker proxy"
+  changed_when: true

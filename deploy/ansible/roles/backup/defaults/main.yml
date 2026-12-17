@@ -1,0 +1,6 @@
+---
+backup_dir: /var/backups/dpdp
+backup_retention_days: "{{ dpdp_backup_retention_days | default(35) }}"
+backup_gpg_recipient: "{{ dpdp_backup_gpg_recipient | default('') }}"
+backup_rsync_target: "{{ dpdp_backup_rsync_target | default('') }}"
+backup_on_calendar: "*-*-* 01:30:00"

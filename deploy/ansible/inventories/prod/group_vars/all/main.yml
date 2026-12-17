@@ -1,0 +1,24 @@
+# Settings for production. Secrets live in vault.yml (ansible-vault encrypt vault.yml).
+dpdp_env_name: prod
+dpdp_hostname: privacy.example.in
+dpdp_version: "1.5.0"
+dpdp_image: "ghcr.io/dramitsinghindia/dpdp:{{ dpdp_version }}"   # or your mirror: harbor.internal.example.in/dpdp/dpdp:1.5.0
+
+# Air-gapped: install from the bundle instead of the internet (see docs/operations/ansible.md)
+dpdp_airgap: false
+dpdp_airgap_bundle_dir: /opt/dpdp-bundle
+
+dpdp_api_replicas: 3
+dpdp_api_workers: 2
+dpdp_worker_replicas: 2
+dpdp_pooler: true               # PgBouncer in front of PostgreSQL
+dpdp_monitoring: true           # Prometheus, Grafana, postgres_exporter (off by default in dev)
+
+# TLS: give your certificate files, or leave empty for a self-signed one (testing only)
+dpdp_tls_cert_src: ""
+dpdp_tls_key_src: ""
+
+dpdp_admin_cidrs: [10.0.0.0/8]  # SSH and Grafana reachable only from here
+dpdp_backup_retention_days: 35
+dpdp_backup_gpg_recipient: ""   # encrypt dumps to this public key (import it on the DB host first)
+dpdp_backup_rsync_target: ""    # e.g. backup@vault-store.internal:/srv/dpdp/

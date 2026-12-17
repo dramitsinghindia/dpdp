@@ -17,7 +17,6 @@ import calendar
 import json
 import os
 import pathlib
-import time
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 
@@ -160,22 +159,15 @@ def ack_due(code: str, req_type: str, received: datetime) -> datetime | None:
 
 
 # ------------------------------------------------------------------ tenants
-_TENANT: dict[str, tuple[float, list[str]]] = {}
-
-
 def for_tenant(cur, tenant_id) -> list[str]:
-    key, now = str(tenant_id), time.monotonic()
-    hit = _TENANT.get(key)
-    if hit and now - hit[0] < 30:
-        return hit[1]
+    """The tenant's enabled laws, read in the caller's transaction. Not cached: with several API replicas a
+    per-process cache let a replica apply the old laws for a while after another replica changed them."""
     row = cur.execute("SELECT regimes FROM core.tenants WHERE tenant_id=%s", (tenant_id,)).fetchone()
-    codes = list(row["regimes"]) if row and row["regimes"] else ["dpdp"]
-    _TENANT[key] = (now, codes)
-    return codes
+    return list(row["regimes"]) if row and row["regimes"] else ["dpdp"]
 
 
 def forget_tenant(tenant_id) -> None:
-    _TENANT.pop(str(tenant_id), None)
+    """Kept for callers written against the old cache; nothing is cached now."""
 
 
 def is_privacy(code: str) -> bool:

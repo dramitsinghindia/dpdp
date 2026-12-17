@@ -1,0 +1,34 @@
+---
+- name: Start PostgreSQL
+  ansible.builtin.systemd_service:
+    name: "{{ pg_service }}"
+    state: started
+    enabled: true
+
+- name: Apply pending setting changes before creating roles
+  ansible.builtin.meta: flush_handlers
+
+- name: Password for the owner account (used only for migrations)
+  community.postgresql.postgresql_user:
+    name: postgres
+    password: "{{ vault_postgres_password }}"
+  become: true
+  become_user: postgres
+  no_log: true
+
+- name: Database
+  community.postgresql.postgresql_db:
+    name: dpdp
+    encoding: UTF8
+  become: true
+  become_user: postgres
+
+- name: Replication account
+  community.postgresql.postgresql_user:
+    name: replicator
+    password: "{{ vault_replication_password }}"
+    role_attr_flags: REPLICATION,LOGIN
+  become: true
+  become_user: postgres
+  no_log: true
+  when: groups['dpdp_db_replica'] | default([]) | length > 0

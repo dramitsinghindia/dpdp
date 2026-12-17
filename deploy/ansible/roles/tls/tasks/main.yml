@@ -1,0 +1,50 @@
+---
+- name: Certificate folder
+  ansible.builtin.file:
+    path: "{{ tls_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: Install the given certificate and key
+  when: dpdp_tls_cert_src | default('') | length > 0
+  block:
+    - name: Certificate (full chain)
+      ansible.builtin.copy:
+        src: "{{ dpdp_tls_cert_src }}"
+        dest: "{{ tls_dir }}/tls.crt"
+        mode: "0644"
+      notify: Reload proxy
+    - name: Private key
+      ansible.builtin.copy:
+        src: "{{ dpdp_tls_key_src }}"
+        dest: "{{ tls_dir }}/tls.key"
+        mode: "0600"
+      notify: Reload proxy
+
+- name: Self-signed certificate (testing only; replace it before going live)
+  when: dpdp_tls_cert_src | default('') | length == 0
+  block:
+    - name: Private key
+      community.crypto.openssl_privatekey:
+        path: "{{ tls_dir }}/tls.key"
+        type: ECC
+        curve: secp384r1
+        mode: "0600"
+    - name: Certificate signing request
+      community.crypto.openssl_csr_pipe:
+        privatekey_path: "{{ tls_dir }}/tls.key"
+        common_name: "{{ dpdp_hostname }}"
+        subject_alt_name: ["DNS:{{ dpdp_hostname }}"]
+      register: tls_csr
+      changed_when: false
+    - name: Self-signed certificate
+      community.crypto.x509_certificate:
+        path: "{{ tls_dir }}/tls.crt"
+        csr_content: "{{ tls_csr.csr }}"
+        privatekey_path: "{{ tls_dir }}/tls.key"
+        provider: selfsigned
+        selfsigned_not_after: "+397d"
+        mode: "0644"
+    - name: Warn about the self-signed certificate
+      ansible.builtin.debug:
+        msg: "Using a self-signed certificate for {{ dpdp_hostname }}. Set dpdp_tls_cert_src and dpdp_tls_key_src for production."

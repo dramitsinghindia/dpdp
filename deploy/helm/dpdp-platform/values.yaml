@@ -1,6 +1,6 @@
 image:
   repository: harbor.internal.example.in/dpdp/dpdp-platform   # air-gapped: mirror into your registry
-  tag: "1.4.0"
+  tag: "1.5.0"
   pullPolicy: IfNotPresent
 
 deploymentProfile: sovereign   # sovereign | airgapped | saas
@@ -69,3 +69,30 @@ networkPolicy:
   enabled: true
   postgresCidr: 10.20.0.0/24       # Patroni cluster
   egressCidrs: []                  # webhook targets (CM, processors, SMTP/SMS gateway); empty = none
+
+# Optional monitoring add-on, off by default. Bundles Prometheus (with the DPDP alert rules), Grafana (with the
+# three DPDP dashboards) and postgres_exporter. Already run monitoring? Leave this off and either load
+# files/monitoring/ into your own stack, or turn on serviceMonitor/prometheusRule for the Prometheus Operator.
+monitoring:
+  enabled: false
+  # Scrape with a bearer token: set DPDP_METRICS_TOKEN in existingSecret and turn this on.
+  metricsToken: false
+  prometheus:
+    image: prom/prometheus:v3.1.0             # air-gapped: mirror into your registry
+    retention: 90d
+    storage: { persistent: false, size: 20Gi, storageClass: "" }
+    resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 2Gi } }
+    alertmanagerUrl: ""                       # e.g. http://alertmanager.monitoring:9093
+  grafana:
+    image: grafana/grafana-oss:11.4.0
+    adminSecret: dpdp-grafana                 # Secret with key admin-password, created out of band
+    ingress: { enabled: false, host: grafana.privacy.example.in, tlsSecret: dpdp-grafana-tls }
+    storage: { persistent: false, size: 5Gi, storageClass: "" }
+    resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+  postgresExporter:
+    enabled: true
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    dsnSecretKey: DPDP_OWNER_DSN              # key in existingSecret; a read-only monitoring role works too
+  # For clusters that run the Prometheus Operator instead of the bundled Prometheus
+  serviceMonitor: { enabled: false, interval: 30s, labels: {} }
+  prometheusRule: { enabled: false, labels: {} }

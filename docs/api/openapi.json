@@ -3005,7 +3005,7 @@
  "info": {
   "description": "Consent, rights, retention, breach and audit controls for the DPDP Act 2023 and DPDP Rules 2025.",
   "title": "DPDP Compliance Platform",
-  "version": "1.4.0"
+  "version": "1.5.0"
  },
  "openapi": "3.1.0",
  "paths": {

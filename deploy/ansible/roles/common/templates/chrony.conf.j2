@@ -1,0 +1,8 @@
+# Managed by Ansible (dpdp). CERT-In Directions (i): NIC / NPL NTP servers.
+{% for s in common_ntp_servers %}
+server {{ s }} iburst
+{% endfor %}
+driftfile /var/lib/chrony/chrony.drift
+makestep 1.0 3
+rtcsync
+logdir /var/log/chrony

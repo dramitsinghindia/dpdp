@@ -72,7 +72,12 @@ nav:
       - Integration guide: api/integration.md
       - Webhooks and events: api/webhooks.md
       - Endpoint reference: api/endpoints.md
-  - Operations: operations.md
+  - Operations:
+      - Running the platform: operations.md
+      - Linux servers with Ansible: operations-guide/ansible.md
+      - Air-gapped install: operations-guide/airgap.md
+      - Monitoring (Prometheus, Grafana): operations-guide/monitoring.md
+      - Scaling: operations-guide/scaling.md
   - Security: security.md
   - Development and testing: development.md
   - Legal note: legal.md

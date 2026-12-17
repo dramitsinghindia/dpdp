@@ -1,0 +1,10 @@
+# Managed by Ansible (dpdp). Local admin by peer; everything else over TLS with scram-sha-256.
+local   all          postgres                     peer
+local   all          all                          scram-sha-256
+host    all          all        127.0.0.1/32      scram-sha-256
+{% for src in pg_app_sources %}
+hostssl dpdp         all        {{ src }}         scram-sha-256
+{% endfor %}
+{% for src in pg_replica_sources %}
+hostssl replication  replicator {{ src }}         scram-sha-256
+{% endfor %}

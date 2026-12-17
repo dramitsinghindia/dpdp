@@ -1,0 +1,5 @@
+---
+- name: Reload proxy
+  ansible.builtin.command: docker compose -f /opt/dpdp/compose/docker-compose.prod.yml exec -T proxy nginx -s reload
+  changed_when: true
+  failed_when: false

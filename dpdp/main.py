@@ -13,7 +13,7 @@ from fastapi import FastAPI, Header
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
-from dpdp.core import db, observability
+from dpdp.core import compliance_metrics, db, observability
 from dpdp.core.errors import Problem, problem_handler
 from dpdp.modules import (
     admin,
@@ -39,7 +39,7 @@ async def lifespan(_: FastAPI):
 
 
 # Zero external telemetry: FastAPI's built-in OpenTelemetry hooks are switched off (our own /metrics stays local).
-app = FastAPI(title="DPDP Compliance Platform", version="1.4.0", lifespan=lifespan,
+app = FastAPI(title="DPDP Compliance Platform", version="1.5.0", lifespan=lifespan,
               telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False},
               description="Consent, rights, retention, breach and audit controls for the DPDP Act 2023 and DPDP Rules 2025.")
 app.add_exception_handler(Problem, problem_handler)
@@ -87,7 +87,14 @@ def metrics(authorization: str | None = Header(default=None)):
     want = os.environ.get("DPDP_METRICS_TOKEN")
     if want and not hmac.compare_digest((authorization or "").removeprefix("Bearer ").strip(), want):
         raise Problem(401, "unauthenticated")
-    return PlainTextResponse(observability.render(), media_type="text/plain; version=0.0.4")
+    body = observability.render()
+    if compliance_metrics.enabled():
+        try:
+            body += "\n".join(compliance_metrics.collect()) + "\n"
+        except Exception:  # noqa: BLE001 - the database being down must not hide the HTTP metrics
+            _log.exception("compliance metrics unavailable")
+            body += "# TYPE dpdp_compliance_metrics_up gauge\ndpdp_compliance_metrics_up 0\n"
+    return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
 
 
 @app.get("/healthz")

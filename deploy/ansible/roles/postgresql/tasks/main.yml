@@ -1,0 +1,46 @@
+---
+- name: Install PostgreSQL
+  ansible.builtin.import_tasks: install.yml
+
+- name: Server certificate for TLS between the app and the database
+  ansible.builtin.import_tasks: tls.yml
+
+- name: Settings
+  ansible.builtin.template:
+    src: dpdp.conf.j2
+    dest: "{{ pg_conf_dir }}/conf.d/dpdp.conf"
+    owner: postgres
+    mode: "0640"
+  notify: Restart postgresql
+
+- name: Settings folder is included
+  ansible.builtin.lineinfile:
+    path: "{{ pg_conf_dir }}/postgresql.conf"
+    line: "include_dir = 'conf.d'"
+    regexp: "^#?include_dir"
+  notify: Restart postgresql
+
+- name: Client authentication (scram-sha-256 over TLS only)
+  ansible.builtin.template:
+    src: pg_hba.conf.j2
+    dest: "{{ pg_conf_dir }}/pg_hba.conf"
+    owner: postgres
+    mode: "0640"
+  notify: Reload postgresql
+
+- name: Open the PostgreSQL port to app hosts and replicas
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: open_port
+  vars:
+    open_port: 5432
+    open_sources: "{{ (pg_app_sources + pg_replica_sources) | unique }}"
+  when: (pg_app_sources + pg_replica_sources) | length > 0
+
+- name: Primary
+  ansible.builtin.import_tasks: primary.yml
+  when: pg_role == 'primary'
+
+- name: Replica
+  ansible.builtin.import_tasks: replica.yml
+  when: pg_role == 'replica'

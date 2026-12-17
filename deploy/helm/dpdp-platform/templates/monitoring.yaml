@@ -1,0 +1,317 @@
+{{- $m := .Values.monitoring -}}
+{{- if $m.enabled }}
+{{- $name := printf "%s-monitoring" .Release.Name }}
+# ---------------------------------------------------------------- Prometheus
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-prometheus
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-prometheus
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, endpoints, services]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-prometheus
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-prometheus }
+subjects: [{ kind: ServiceAccount, name: {{ $name }}-prometheus, namespace: {{ .Release.Namespace }} }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-prometheus
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+data:
+  alerts.yml: |
+{{ .Files.Get "files/monitoring/prometheus/alerts.yml" | indent 4 }}
+  prometheus.yml: |
+    global: { scrape_interval: 15s, evaluation_interval: 30s }
+    rule_files: [/etc/prometheus/alerts.yml]
+    {{- if $m.prometheus.alertmanagerUrl }}
+    alerting:
+      alertmanagers: [{ static_configs: [{ targets: [{{ $m.prometheus.alertmanagerUrl | trimPrefix "http://" | trimPrefix "https://" | quote }}] }] }]
+    {{- end }}
+    scrape_configs:
+      - job_name: dpdp-api
+        metrics_path: /metrics
+        {{- if $m.metricsToken }}
+        authorization: { type: Bearer, credentials_file: /etc/prometheus/secrets/DPDP_METRICS_TOKEN }
+        {{- end }}
+        kubernetes_sd_configs: [{ role: pod, namespaces: { names: [{{ .Release.Namespace }}] } }]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance, __meta_kubernetes_pod_label_app_kubernetes_io_component]
+            regex: {{ .Release.Name }};api
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_container_port_number]
+            regex: "8000"
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      {{- if $m.postgresExporter.enabled }}
+      - job_name: postgres
+        static_configs: [{ targets: ["{{ $name }}-postgres-exporter:9187"] }]
+      {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-prometheus
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: prometheus } }
+  template:
+    metadata:
+      labels:
+        {{- include "dpdp.labels" . | nindent 8 }}
+        app.kubernetes.io/component: prometheus
+      annotations: { checksum/config: {{ .Files.Get "files/monitoring/prometheus/alerts.yml" | sha256sum | trunc 16 }} }
+    spec:
+      serviceAccountName: {{ $name }}-prometheus
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: prometheus
+          image: {{ $m.prometheus.image }}
+          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus,
+                 --storage.tsdb.retention.time={{ $m.prometheus.retention }}]
+          ports: [{ containerPort: 9090, name: http }]
+          readinessProbe: { httpGet: { path: /-/ready, port: http } }
+          securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          resources: {{- toYaml $m.prometheus.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+            - { name: data, mountPath: /prometheus }
+            {{- if $m.metricsToken }}
+            - { name: token, mountPath: /etc/prometheus/secrets, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: config, configMap: { name: {{ $name }}-prometheus } }
+        {{- if $m.prometheus.storage.persistent }}
+        - { name: data, persistentVolumeClaim: { claimName: {{ $name }}-prometheus } }
+        {{- else }}
+        - { name: data, emptyDir: {} }
+        {{- end }}
+        {{- if $m.metricsToken }}
+        - { name: token, secret: { secretName: {{ .Values.existingSecret }}, items: [{ key: DPDP_METRICS_TOKEN, path: DPDP_METRICS_TOKEN }] } }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-prometheus
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: prometheus }
+  ports: [{ port: 9090, targetPort: http, name: http }]
+{{- if $m.prometheus.storage.persistent }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-prometheus
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $m.prometheus.storage.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: { requests: { storage: {{ $m.prometheus.storage.size }} } }
+{{- end }}
+{{- if $m.postgresExporter.enabled }}
+# ---------------------------------------------------------------- postgres_exporter
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-postgres-exporter
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: postgres-exporter } }
+  template:
+    metadata:
+      labels:
+        {{- include "dpdp.labels" . | nindent 8 }}
+        app.kubernetes.io/component: postgres-exporter
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65534, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: exporter
+          image: {{ $m.postgresExporter.image }}
+          env:
+            - name: DATA_SOURCE_NAME
+              valueFrom: { secretKeyRef: { name: {{ .Values.existingSecret }}, key: {{ $m.postgresExporter.dsnSecretKey }} } }
+          ports: [{ containerPort: 9187, name: metrics }]
+          securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          resources: { requests: { cpu: 20m, memory: 32Mi }, limits: { memory: 128Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-postgres-exporter
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: postgres-exporter }
+  ports: [{ port: 9187, targetPort: metrics, name: metrics }]
+{{- end }}
+# ---------------------------------------------------------------- Grafana
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-grafana
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+data:
+  grafana.ini: |
+{{ .Files.Get "files/monitoring/grafana/grafana.ini" | indent 4 }}
+  datasource.yml: |
+    apiVersion: 1
+    datasources:
+      - { name: Prometheus, uid: prometheus, type: prometheus, access: proxy, isDefault: true, editable: false,
+          url: "http://{{ $name }}-prometheus:9090" }
+  dashboards.yml: |
+{{ .Files.Get "files/monitoring/grafana/provisioning/dashboards/dpdp.yml" | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-dashboards
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+data:
+{{- range $path, $_ := .Files.Glob "files/monitoring/grafana/dashboards/*.json" }}
+  {{ base $path }}: |-
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-grafana
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: grafana } }
+  template:
+    metadata:
+      labels:
+        {{- include "dpdp.labels" . | nindent 8 }}
+        app.kubernetes.io/component: grafana
+      annotations: { checksum/dashboards: {{ (.Files.Glob "files/monitoring/grafana/dashboards/*.json").AsConfig | sha256sum | trunc 16 }} }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 472, fsGroup: 472, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: grafana
+          image: {{ $m.grafana.image }}
+          env:
+            - { name: GF_PATHS_CONFIG, value: /etc/grafana/grafana.ini }
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $m.grafana.adminSecret }}, key: admin-password } }
+            {{- if $m.grafana.ingress.enabled }}
+            - { name: GF_SERVER_ROOT_URL, value: "https://{{ $m.grafana.ingress.host }}/" }
+            - { name: GF_SECURITY_COOKIE_SECURE, value: "true" }
+            {{- end }}
+          ports: [{ containerPort: 3000, name: http }]
+          readinessProbe: { httpGet: { path: /api/health, port: http } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          resources: {{- toYaml $m.grafana.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/grafana/grafana.ini, subPath: grafana.ini }
+            - { name: config, mountPath: /etc/grafana/provisioning/datasources/datasource.yml, subPath: datasource.yml }
+            - { name: config, mountPath: /etc/grafana/provisioning/dashboards/dpdp.yml, subPath: dashboards.yml }
+            - { name: dashboards, mountPath: /var/lib/grafana/dashboards/dpdp }
+            - { name: data, mountPath: /var/lib/grafana }
+      volumes:
+        - { name: config, configMap: { name: {{ $name }}-grafana } }
+        - { name: dashboards, configMap: { name: {{ $name }}-dashboards } }
+        {{- if $m.grafana.storage.persistent }}
+        - { name: data, persistentVolumeClaim: { claimName: {{ $name }}-grafana } }
+        {{- else }}
+        - { name: data, emptyDir: {} }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-grafana
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: grafana }
+  ports: [{ port: 80, targetPort: http, name: http }]
+{{- if $m.grafana.storage.persistent }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-grafana
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $m.grafana.storage.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: { requests: { storage: {{ $m.grafana.storage.size }} } }
+{{- end }}
+{{- if $m.grafana.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-grafana
+  labels: {{- include "dpdp.labels" . | nindent 4 }}
+  annotations: {{- toYaml .Values.ingress.annotations | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  tls: [{ hosts: [{{ $m.grafana.ingress.host }}], secretName: {{ $m.grafana.ingress.tlsSecret }} }]
+  rules:
+    - host: {{ $m.grafana.ingress.host }}
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: {{ $name }}-grafana, port: { name: http } } } }
+{{- end }}
+{{- end }}
+{{- if $m.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}-api
+  labels:
+    {{- include "dpdp.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector: { matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }} } }
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ $m.serviceMonitor.interval }}
+      {{- if $m.metricsToken }}
+      authorization: { type: Bearer, credentials: { name: {{ .Values.existingSecret }}, key: DPDP_METRICS_TOKEN } }
+      {{- end }}
+{{- end }}
+{{- if $m.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-alerts
+  labels:
+    {{- include "dpdp.labels" . | nindent 4 }}
+    {{- with $m.prometheusRule.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+{{ .Files.Get "files/monitoring/prometheus/alerts.yml" | fromYaml | toYaml | indent 2 }}
+{{- end }}

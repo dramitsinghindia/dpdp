@@ -1,0 +1,20 @@
+---
+pg_version: 16
+pg_role: primary
+pg_debian: "{{ ansible_os_family == 'Debian' }}"
+pg_data_dir: "{{ ('/var/lib/postgresql/' ~ pg_version ~ '/main') if pg_debian else ('/var/lib/pgsql/' ~ pg_version ~ '/data') }}"
+pg_conf_dir: "{{ ('/etc/postgresql/' ~ pg_version ~ '/main') if pg_debian else pg_data_dir }}"
+pg_service: "{{ 'postgresql' if pg_debian else 'postgresql-' ~ pg_version }}"
+pg_bin: "{{ ('/usr/lib/postgresql/' ~ pg_version ~ '/bin') if pg_debian else ('/usr/pgsql-' ~ pg_version ~ '/bin') }}"
+pg_primary_host: "{{ hostvars[groups['dpdp_db_primary'][0]].ansible_host | default(groups['dpdp_db_primary'][0]) }}"
+pg_max_connections: 300
+pg_shared_buffers_mb: "{{ ((ansible_memtotal_mb | int) * 0.25) | int }}"
+pg_effective_cache_mb: "{{ ((ansible_memtotal_mb | int) * 0.6) | int }}"
+# Who may connect: app hosts, replicas, and Docker's bridge networks when the app runs on this host
+pg_app_sources: >-
+  {{ (groups['dpdp_app'] | map('extract', hostvars) | map(attribute='ansible_host', default='') | select | map('regex_replace', '$', '/32') | list)
+     + (['172.16.0.0/12'] if inventory_hostname in groups['dpdp_app'] else []) }}
+pg_replica_sources: >-
+  {{ groups['dpdp_db_replica'] | default([]) | map('extract', hostvars) | map(attribute='ansible_host', default='')
+     | select | map('regex_replace', '$', '/32') | list }}
+pg_replication_slot: "{{ inventory_hostname | regex_replace('[^a-zA-Z0-9]', '_') }}"

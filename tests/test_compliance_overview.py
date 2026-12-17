@@ -44,3 +44,18 @@ def test_overview_lists_overdue_and_upcoming(seeded):
 
 def test_overview_needs_a_governance_scope(seeded, client):
     assert client.get("/v1/compliance/overview").status_code == 401
+
+
+def test_metrics_carry_compliance_gauges_without_personal_data(seeded, client):
+    from dpdp.core import compliance_metrics
+    api = seeded
+    api.post("/v1/consent", json=consent_body(api, ref="metrics_1", contact={"email": "metrics_1@mail.example"}))
+    api.post("/v1/rights/requests", json={"type": "access", "principal_ref": "metrics_1"})
+    compliance_metrics.reset_cache()
+    body = client.get("/metrics").text
+    assert f'dpdp_compliance_score{{tenant="{api.slug}",regime="dpdp",kind="privacy"}}' in body
+    assert f'dpdp_rights_requests_open{{tenant="{api.slug}",regime="dpdp"}} 1' in body
+    assert f'dpdp_consent_events_total{{tenant="{api.slug}",status="granted"}}' in body
+    assert f'dpdp_audit_chain_valid{{tenant="{api.slug}"}} 1' in body
+    assert "dpdp_compliance_metrics_errors 0" in body
+    assert "metrics_1" not in body and "mail.example" not in body

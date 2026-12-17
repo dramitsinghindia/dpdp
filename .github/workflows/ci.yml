@@ -55,6 +55,29 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with: { name: playwright-report, path: web/playwright-report, retention-days: 7 }
+  deploy:
+    # Ansible playbooks, Compose files, Prometheus rules and generated Grafana dashboards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install ansible ansible-lint
+      - run: ansible-lint
+        working-directory: deploy/ansible
+      - run: ansible-playbook --syntax-check -i inventories/prod/hosts.yml site.yml upgrade.yml backup.yml
+        working-directory: deploy/ansible
+      - run: python scripts/gen_monitoring.py --check
+      - name: Prometheus config and alert rules
+        run: >-
+          docker run --rm --entrypoint promtool -v "$PWD/deploy/helm/dpdp-platform/files/monitoring/prometheus:/p"
+          prom/prometheus:v3.1.0 check rules /p/alerts.yml
+      - name: Compose files
+        run: |
+          cp deploy/compose/.env.example deploy/compose/.env
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile db --profile pooler --profile monitoring config -q
+          docker compose --profile monitoring config -q
+      - run: bash -n scripts/make_airgap_bundle.sh
   image:
     runs-on: ubuntu-latest
     steps:
@@ -62,3 +85,8 @@ jobs:
       - run: docker build -t dpdp-platform:ci .
       - uses: azure/setup-helm@v4
       - run: helm lint deploy/helm/dpdp-platform && helm template t deploy/helm/dpdp-platform > /dev/null
+      - name: Chart with the monitoring add-on and Operator resources on
+        run: >-
+          helm lint deploy/helm/dpdp-platform --set monitoring.enabled=true --set monitoring.serviceMonitor.enabled=true
+          --set monitoring.prometheusRule.enabled=true --set monitoring.metricsToken=true
+          --set monitoring.grafana.ingress.enabled=true --set monitoring.prometheus.storage.persistent=true

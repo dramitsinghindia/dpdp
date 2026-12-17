@@ -1,0 +1,19 @@
+---
+# Open one TCP port to a list of sources: include_role common, tasks_from open_port, with open_port and open_sources.
+- name: Open a port (Debian family)
+  community.general.ufw:
+    rule: allow
+    port: "{{ open_port | string }}"
+    proto: tcp
+    src: "{{ item }}"
+  loop: "{{ open_sources }}"
+  when: ansible_os_family == 'Debian'
+
+- name: Open a port (Red Hat family)
+  ansible.posix.firewalld:
+    rich_rule: 'rule family="ipv4" source address="{{ item }}" port port="{{ open_port }}" protocol="tcp" accept'
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ open_sources }}"
+  when: ansible_os_family == 'RedHat'

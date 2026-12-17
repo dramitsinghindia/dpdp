@@ -1,0 +1,10 @@
+[Unit]
+Description=DPDP database backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/usr/local/sbin/dpdp-backup
+Nice=10
+IOSchedulingClass=idle

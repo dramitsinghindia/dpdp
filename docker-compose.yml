@@ -57,6 +57,37 @@ services:
     depends_on: { migrate: { condition: service_completed_successfully } }
     networks: [internal]
 
+  # Optional monitoring: docker compose --profile monitoring up -d
+  # Grafana on http://localhost:3000 (admin / GRAFANA_ADMIN_PASSWORD), Prometheus on http://localhost:9090
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: [monitoring]
+    volumes:
+      - ./deploy/helm/dpdp-platform/files/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/helm/dpdp-platform/files/monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [internal]
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    profiles: [monitoring]
+    environment:
+      DATA_SOURCE_NAME: postgresql://postgres:${POSTGRES_PASSWORD:-change-me}@postgres:5432/dpdp?sslmode=disable
+    networks: [internal]
+
+  grafana:
+    image: grafana/grafana-oss:11.4.0
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+      GF_PATHS_CONFIG: /etc/grafana/grafana.ini
+    volumes:
+      - ./deploy/helm/dpdp-platform/files/monitoring/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ./deploy/helm/dpdp-platform/files/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/helm/dpdp-platform/files/monitoring/grafana/dashboards:/var/lib/grafana/dashboards/dpdp:ro
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [internal]
+
 volumes:
   pgdata: {}
 

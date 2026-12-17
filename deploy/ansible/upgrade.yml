@@ -1,0 +1,11 @@
+---
+# Upgrade to a new version: ansible-playbook -i inventories/prod/hosts.yml upgrade.yml -e dpdp_version=1.5.0
+# Takes a backup first, then rolls the app hosts one at a time (migrations run on the first).
+- name: Back up before upgrading
+  ansible.builtin.import_playbook: backup.yml
+
+- name: Roll the application hosts
+  hosts: dpdp_app
+  become: true
+  serial: 1
+  roles: [app]

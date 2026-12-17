@@ -6,3 +6,6 @@ __pycache__/
 web/node_modules/
 web/tsconfig.tsbuildinfo
 site/
+deploy/compose/.env
+deploy/compose/tls/
+dist/

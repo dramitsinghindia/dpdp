@@ -55,6 +55,10 @@ If Docker Hub is unreachable, build with a mirror: `docker build --build-arg BAS
 
 `deploy/helm/dpdp-platform` deploys the API and worker, runs a pre-install migration job, and sets up a TLS 1.3-only ingress. It also adds a default-deny NetworkPolicy that allows egress only to Postgres, DNS and the webhook CIDRs you list. Secrets come from `existingSecret`. Fill that secret from Vault, External Secrets or sealed-secrets.
 
+### Linux servers (Ansible) and air-gapped sites
+
+`deploy/ansible` installs the platform on plain Linux servers: OS hardening, NIC/NPL time sync for CERT-In, Docker, PostgreSQL 16 with a streaming replica, TLS, the production Compose stack (`deploy/compose`), migrations and daily backups. For networks with no internet, each release ships an air-gapped bundle with every image, the playbooks and an offline installer (`scripts/make_airgap_bundle.sh` builds one). Release images are built for Intel and ARM, signed with cosign, and come with an SBOM. See [Linux servers with Ansible](https://dramitsinghindia.github.io/dpdp/operations-guide/ansible/) and [Scaling](https://dramitsinghindia.github.io/dpdp/operations-guide/scaling/).
+
 ### Configuration
 
 | Area | Variables |
@@ -109,7 +113,7 @@ Keys expire (default 365 days, `expires_in_days` when issuing). The console's AP
 
 ### Monitoring
 
-Every response carries `X-Request-ID` (a valid incoming one is kept), and logs are JSON lines with that id. `GET /metrics` serves Prometheus text: request counts and latency by route, and consent decisions by outcome. Nothing is sent anywhere; you scrape it.
+Every response carries `X-Request-ID` (a valid incoming one is kept), and logs are JSON lines with that id. `GET /metrics` serves Prometheus text: request counts and latency by route, consent decisions by outcome, and compliance gauges per tenant (scores, overdue requests and breach duties, the audit chain). Nothing is sent anywhere; you scrape it. An optional add-on, off by default, bundles Prometheus with alert rules and Grafana with three dashboards (executive, compliance operations, platform health) in Compose (`--profile monitoring`) and Helm (`monitoring.enabled=true`). See [Monitoring](https://dramitsinghindia.github.io/dpdp/operations-guide/monitoring/).
 
 ### Housekeeping
 

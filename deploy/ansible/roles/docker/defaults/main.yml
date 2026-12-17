@@ -1,0 +1,9 @@
+---
+docker_packages: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+docker_daemon:
+  log-driver: json-file
+  log-opts: { max-size: 50m, max-file: "10" }
+  live-restore: true
+  no-new-privileges: true
+  userland-proxy: false
+  icc: false

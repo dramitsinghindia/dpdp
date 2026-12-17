@@ -1,0 +1,10 @@
+# Copy to vault.yml, fill in, then: ansible-vault encrypt vault.yml
+# Generate keys with: python3 -c "import secrets,base64;print(base64.b64encode(secrets.token_bytes(32)).decode())"
+vault_postgres_password: ""
+vault_dpdp_app_password: ""
+vault_replication_password: ""
+vault_dpdp_master_key: ""        # DPDP_KMS_PROVIDER=env; use Vault or an HSM in production where you can
+vault_dpdp_signing_seed: ""
+vault_grafana_admin_password: ""
+vault_metrics_token: ""
+vault_registry_password: ""      # only if pulling from a private registry

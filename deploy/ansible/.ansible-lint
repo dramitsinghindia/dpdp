@@ -1,0 +1,4 @@
+profile: production
+exclude_paths: [collections/, inventories/*/group_vars/all/vault.yml.example]
+skip_list:
+  - var-naming[no-role-prefix]   # shared dpdp_* settings are read by several roles on purpose

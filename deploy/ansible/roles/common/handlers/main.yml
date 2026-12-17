@@ -1,0 +1,12 @@
+---
+- name: Restart chrony
+  ansible.builtin.systemd_service:
+    name: "{{ 'chrony' if ansible_os_family == 'Debian' else 'chronyd' }}"
+    state: restarted
+- name: Restart sshd
+  ansible.builtin.systemd_service:
+    name: "{{ 'ssh' if ansible_os_family == 'Debian' else 'sshd' }}"
+    state: restarted
+- name: Load audit rules
+  ansible.builtin.command: augenrules --load
+  changed_when: true

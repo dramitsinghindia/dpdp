@@ -1,0 +1,10 @@
+---
+# Take a backup now: ansible-playbook -i inventories/prod/hosts.yml backup.yml
+- name: Back up the database now
+  hosts: dpdp_db_primary
+  become: true
+  tasks:
+    - name: Run the backup service
+      ansible.builtin.systemd_service:
+        name: dpdp-backup.service
+        state: started
