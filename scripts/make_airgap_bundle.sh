@@ -41,13 +41,20 @@ images=("$image" postgres:16 nginx:1.27-alpine edoburu/pgbouncer:v1.23.1-p2 prom
 
 if [ "$with_images" = 1 ]; then
   for img in "${images[@]}"; do
-    echo "pulling $img ($arch)"
-    if ! docker pull --quiet --platform "linux/$arch" "$img" >/dev/null; then
-      docker image inspect "$img" >/dev/null 2>&1 || { echo "cannot pull $img" >&2; exit 1; }
-      echo "  using the local copy of $img (check that it was built for $arch)"
-    fi
     file="$(echo "$img" | tr '/:' '__').tar"
-    docker save "$img" | gzip -6 > "$dst/images/$file.gz"
+    echo "fetching $img ($arch)"
+    # skopeo copies exactly one architecture from the registry, which docker pull --platform cannot always do
+    # for images that carry SBOM and provenance attestations. Images only on this machine go through docker save.
+    if command -v skopeo >/dev/null && skopeo inspect --override-os linux --override-arch "$arch" "docker://$img" >/dev/null 2>&1; then
+      skopeo copy -q --override-os linux --override-arch "$arch" "docker://$img" "docker-archive:$work/$file:$img"
+      gzip -6 -c "$work/$file" > "$dst/images/$file.gz" && rm -f "$work/$file"
+    else
+      if ! docker pull --quiet --platform "linux/$arch" "$img" >/dev/null; then
+        docker image inspect "$img" >/dev/null 2>&1 || { echo "cannot fetch $img" >&2; exit 1; }
+        echo "  using the local copy of $img (check that it was built for $arch)"
+      fi
+      docker save "$img" | gzip -6 > "$dst/images/$file.gz"
+    fi
   done
 fi
 

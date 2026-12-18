@@ -1,0 +1,37 @@
+name: airgap-bundles
+# Builds the air-gapped bundles for a release and attaches them to it. The release workflow calls this on every
+# version tag; run it by hand (Actions > airgap-bundles > Run workflow) to rebuild the bundles of an existing release.
+on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Release tag, e.g. v1.5.0", type: string, required: true }
+permissions:
+  contents: write
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { arch: [amd64, arm64] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install ansible-core
+      - id: vars
+        run: |
+          tag="${{ inputs.tag }}"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dpdp:${tag#v}" >> "$GITHUB_OUTPUT"
+      - run: >-
+          scripts/make_airgap_bundle.sh --version ${{ steps.vars.outputs.version }} --arch ${{ matrix.arch }}
+          --image ${{ steps.vars.outputs.image }} --out dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: |
+            dist/*.tar.gz
+            dist/*.sha256
