@@ -1,8 +1,8 @@
 # Settings for production. Secrets live in vault.yml (ansible-vault encrypt vault.yml).
 dpdp_env_name: prod
 dpdp_hostname: privacy.example.in
-dpdp_version: "1.5.0"
-dpdp_image: "ghcr.io/dramitsinghindia/dpdp:{{ dpdp_version }}"   # or your mirror: harbor.internal.example.in/dpdp/dpdp:1.5.0
+dpdp_version: "1.5"
+dpdp_image: "ghcr.io/dramitsinghindia/dpdp:{{ dpdp_version }}"   # or your mirror: harbor.internal.example.in/dpdp/dpdp:1.5
 
 # Air-gapped: install from the bundle instead of the internet (see docs/operations/ansible.md)
 dpdp_airgap: false

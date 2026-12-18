@@ -1,7 +1,7 @@
 # One VM for everything: app, PostgreSQL and (optionally) monitoring.
 dpdp_env_name: dev
 dpdp_hostname: dpdp-dev.local
-dpdp_version: "1.5.0"
+dpdp_version: "1.5"
 dpdp_image: "ghcr.io/dramitsinghindia/dpdp:{{ dpdp_version }}"
 dpdp_airgap: false
 dpdp_api_replicas: 1

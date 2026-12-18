@@ -1,6 +1,6 @@
 image:
-  repository: harbor.internal.example.in/dpdp/dpdp-platform   # air-gapped: mirror into your registry
-  tag: "1.5.0"
+  repository: ghcr.io/dramitsinghindia/dpdp   # or your mirror (air-gapped: load the bundle into your registry)
+  tag: "1.5"
   pullPolicy: IfNotPresent
 
 deploymentProfile: sovereign   # sovereign | airgapped | saas
