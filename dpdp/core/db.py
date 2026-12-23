@@ -27,8 +27,19 @@ def pool() -> ConnectionPool:
     return _pool
 
 
+_on_close: list = []
+
+
+def on_close(fn) -> None:
+    """Register a callback that close_pool() runs (other pools that must close with the main one)."""
+    if fn not in _on_close:
+        _on_close.append(fn)
+
+
 def close_pool() -> None:
     global _pool
+    for fn in _on_close:
+        fn()
     if _pool is not None:
         _pool.close()
         _pool = None

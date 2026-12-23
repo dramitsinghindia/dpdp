@@ -217,9 +217,19 @@ def _plan(cur: Cursor, tenant_id, c: dict) -> None:
                                UNION SELECT DISTINCT processor_id FROM inventory.systems
                                WHERE tenant_id=%s AND processor_id IS NOT NULL AND system_id = ANY(%s)""",
                             (tenant_id, asset_ids, tenant_id, list(by_system))).fetchall()
+        all_cats = {a["data_category"] for a in assets}
+        # A hold on the person (not tied to one system) also preserves the copies processors keep for us.
+        proc_hold = next((h for h in holds if h["system_id"] is None
+                          and (not h["data_categories"] or all_cats & set(h["data_categories"]))), None)
         for p in procs:
-            cur.execute("""INSERT INTO lifecycle.erasure_tasks (tenant_id, cascade_id, target_type, processor_id, action, status)
-                           VALUES (%s,%s,'processor',%s,%s,'queued')""", (tenant_id, c["cascade_id"], p["pid"], c["mode"]))
+            status, exception, action = "queued", None, c["mode"]
+            if proc_hold:
+                action, status = "restrict", "excepted"
+                exception = {"type": "legal_hold", "hold_id": str(proc_hold["hold_id"]), "ref": proc_hold["reference"]}
+            cur.execute("""INSERT INTO lifecycle.erasure_tasks (tenant_id, cascade_id, target_type, processor_id, action, status,
+                                                                exception)
+                           VALUES (%s,%s,'processor',%s,%s,%s,%s)""",
+                        (tenant_id, c["cascade_id"], p["pid"], action, status, json.dumps(exception) if exception else None))
 
 
 def dispatch(cur: Cursor, tenant_id, cascade_id) -> None:

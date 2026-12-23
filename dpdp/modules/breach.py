@@ -80,10 +80,13 @@ def _timeline(cur: Cursor, tid, incident_id, actor: str, entry: str, evidence_re
 def _schedule_reminders(cur: Cursor, tid, incident_id, due: datetime) -> None:
     cur.execute("UPDATE core.timers SET status='cancelled' WHERE kind='breach.reminder' AND ref_id=%s AND status='scheduled'",
                 (incident_id,))
+    now = datetime.now(UTC)
     for hrs_before in (48, 24, 6, 0):
         at = due - timedelta(hours=hrs_before)
-        if at > datetime.now(UTC):
+        if at > now:
             events.schedule(cur, tid, "breach.reminder", incident_id, at, {"hours_left": hrs_before})
+        elif hrs_before == 0:  # reported after the deadline: raise "deadline reached" on the worker's next pass
+            events.schedule(cur, tid, "breach.reminder", incident_id, now, {"hours_left": 0})
 
 
 @router.post("", status_code=201)
@@ -148,10 +151,13 @@ def _create_duties(cur: Cursor, tid, inc: dict, codes: list[str]) -> None:
 
 
 def _schedule_duty(cur: Cursor, tid, obligation_id, due: datetime) -> None:
+    now = datetime.now(UTC)
     for hrs_before in (24, 0):
         at = due - timedelta(hours=hrs_before)
-        if at > datetime.now(UTC):
+        if at > now:
             events.schedule(cur, tid, "breach.duty", obligation_id, at, {"hours_left": hrs_before})
+        elif hrs_before == 0:  # already past due when recorded
+            events.schedule(cur, tid, "breach.duty", obligation_id, now, {"hours_left": 0})
 
 
 def _duties(cur: Cursor, incident_id) -> list[dict]:

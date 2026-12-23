@@ -13,7 +13,7 @@ export default defineConfig({
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
-  use: { baseURL: base, trace: "off", screenshot: "only-on-failure" },
+  use: { baseURL: base, trace: "off", screenshot: "only-on-failure", ignoreHTTPSErrors: process.env.E2E_INSECURE === "1" },
   webServer: process.env.E2E_BASE_URL ? undefined : {
     command: `python -m uvicorn dpdp.main:app --port ${port}`,
     cwd: "..",

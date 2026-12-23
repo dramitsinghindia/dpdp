@@ -60,9 +60,32 @@ def _legacy_dek(tenant_id) -> bytes:
                 info=str(tenant_id).encode()).derive(settings().master_key)
 
 
+_ACTIVE_CACHE: dict[str, tuple[float, int]] = {}
+_ACTIVE_TTL = 60.0  # how long a replica keeps writing with a key version after another replica rotated it
+_keys_pool = None
+
+
 def _keys_conn():
+    """Key lookups use their own small pool. They happen inside request transactions that already hold a connection
+    from the main pool; borrowing a second one from that same pool deadlocked once every connection was held by a
+    request waiting for its key (found by the end-to-end load test)."""
+    global _keys_pool
     from dpdp.core import db
-    return db.pool().connection()
+    if _keys_pool is None:
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+        _keys_pool = ConnectionPool(settings().database_url, min_size=1,
+                                    max_size=int(os.environ.get("DPDP_KEYS_POOL_MAX", "4")), open=True,
+                                    kwargs={"row_factory": dict_row})
+        db.on_close(_close_keys_pool)
+    return _keys_pool.connection()
+
+
+def _close_keys_pool() -> None:
+    global _keys_pool
+    if _keys_pool is not None:
+        _keys_pool.close()
+        _keys_pool = None
 
 
 def _load_dek(tenant_id, version: int | None) -> tuple[int, bytes]:
@@ -70,7 +93,13 @@ def _load_dek(tenant_id, version: int | None) -> tuple[int, bytes]:
     import time
 
     from dpdp.core import kms
-    if version is not None:
+    if version is None:  # the active version, cached briefly so each write does not cost a key lookup
+        active = _ACTIVE_CACHE.get(str(tenant_id))
+        if active and active[0] > time.monotonic():
+            hit = _DEK_CACHE.get((str(tenant_id), active[1]))
+            if hit and hit[0] > time.monotonic():
+                return active[1], hit[1]
+    else:
         hit = _DEK_CACHE.get((str(tenant_id), version))
         if hit and hit[0] > time.monotonic():
             return version, hit[1]
@@ -92,6 +121,8 @@ def _load_dek(tenant_id, version: int | None) -> tuple[int, bytes]:
     v, wrapped, ref = (row["version"], row["wrapped_dek"], row["kek_ref"]) if isinstance(row, dict) else row
     dek = kms.provider().unwrap(bytes(wrapped), ref, str(tenant_id).encode())
     _DEK_CACHE[(str(tenant_id), v)] = (time.monotonic() + _DEK_TTL, dek)
+    if version is None:
+        _ACTIVE_CACHE[str(tenant_id)] = (time.monotonic() + _ACTIVE_TTL, v)
     return v, dek
 
 
@@ -110,6 +141,7 @@ def rotate_dek(tenant_id) -> int:
                               SELECT %s, coalesce(max(version),0)+1, %s, %s FROM core.tenant_keys WHERE tenant_id=%s
                               RETURNING version""", (tenant_id, wrapped, ref, tenant_id)).fetchone()
         conn.commit()
+    _ACTIVE_CACHE.pop(str(tenant_id), None)
     return row["version"] if isinstance(row, dict) else row[0]
 
 

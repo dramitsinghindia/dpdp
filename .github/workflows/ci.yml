@@ -48,6 +48,14 @@ jobs:
         with: { node-version: "20" }
       - run: pip install -e .
       - run: python scripts/migrate.py
+      - name: End-to-end journey (API, worker and every module; see docs/operations-guide/testing-end-to-end.md)
+        run: |
+          DPDP_ENV=test python -m uvicorn dpdp.main:app --port 8093 > /tmp/api.log 2>&1 &
+          DPDP_ENV=test python -m dpdp.worker --interval 5 > /tmp/worker.log 2>&1 &
+          for i in $(seq 30); do curl -sf localhost:8093/healthz >/dev/null && break; sleep 1; done
+          KEY=$(python scripts/bootstrap.py --slug ci-journey --name "CI Journey" --dpo-email dpo@ci.example | sed -n 's/^admin_api_key=//p')
+          python scripts/e2e_journey.py --base http://localhost:8093 --api-key "$KEY" --slug ci-journey --worker-wait 60 \
+            --otp-cmd 'for f in $(ls $DPDP_OUTBOX_DIR/*.json | sort); do cat $f; echo; done'
       - run: npm ci && npm run build && npx playwright install --with-deps chromium
         working-directory: web
       - run: npx playwright test

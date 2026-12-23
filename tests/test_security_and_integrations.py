@@ -152,3 +152,32 @@ def test_governance_dashboard_and_export(seeded):
     assert crypto.sha256(payload).hex() == exp["sha256"]
     pdf = api.get("/v1/audit/export", params={"fmt": "pdf"})
     assert pdf.content.startswith(b"%PDF-1.4")
+
+
+def test_key_lookup_does_not_deadlock_a_full_pool(api):
+    """Found by the end-to-end load test: with every pooled connection held by a request, each request's key lookup
+    waited for one more connection from the same pool and none ever came back."""
+    import threading
+
+    from dpdp.core import db
+    crypto._ACTIVE_CACHE.clear()
+    crypto._DEK_CACHE.clear()
+    n = db.pool().max_size
+    barrier, done, errors = threading.Barrier(n), [], []
+
+    def request():
+        try:
+            with db.tx(api.tenant_id, "t") as cur:
+                cur.execute("SELECT 1")
+                barrier.wait(timeout=10)  # every connection of the main pool is now held
+                crypto.encrypt(api.tenant_id, b"x")
+            done.append(1)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=request) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    assert not errors and len(done) == n

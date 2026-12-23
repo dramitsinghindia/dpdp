@@ -11,6 +11,7 @@ All settings are environment variables, read once at start-up. In Kubernetes, pu
 | `DPDP_OWNER_DSN` | | Schema owner, used only by `scripts/migrate.py`, `bootstrap.py` and `replay_erasures.py platform` |
 | `DPDP_APP_PASSWORD` | `dpdp_app` | Password the migration sets for `dpdp_app` (skipped if not allowed) |
 | `DPDP_DB_POOL_MAX` | | Maximum database connections per process |
+| `DPDP_KEYS_POOL_MAX` | 4 | Maximum connections per process for encryption-key lookups, kept apart from the main pool |
 | `DPDP_PUBLIC_BASE_URL` | `http://localhost:8000` | Used in links sent to principals and processors |
 | `DPDP_ALLOWED_EGRESS_HOSTS` | empty | Comma-separated hosts that webhooks and outbound calls may reach. Redirects are never followed |
 | `DPDP_DSAR_SLA_DAYS` | `30` | DPDP rights-request deadline. Grievances are capped at 90 days whatever this says |

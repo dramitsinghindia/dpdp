@@ -92,3 +92,18 @@ def test_inactivity_48h_notice_then_erase_or_cancel(seeded):
     created = api.get("/v1/audit/events", params={"action": "erasure.cascade.create"}).json()
     statuses = [api.get(f"/v1/erasure/cascade/{e['resource'].split(':')[1]}").json()["status"] for e in created]
     assert sorted(statuses) == ["cancelled", "running"]
+
+
+def test_legal_hold_also_holds_processor_copies(seeded):
+    """Found by the end-to-end journey: a hold on a person used to send the erasure to processors anyway."""
+    api = seeded
+    api.post("/v1/consent", json=consent_body(api, ref="cust_hp"))
+    hold = api.post("/v1/legal-holds", json={"reference": "LH-43", "reason": "regulator inquiry", "principal_ref": "cust_hp"}).json()
+    c = api.post("/v1/erasure/cascade", json={"principal_ref": "cust_hp", "scope": {"purposes": ["marketing_email"]}}).json()
+    plan = api.get(f"/v1/erasure/cascade/{c['cascade_id']}").json()
+    assert {t["target"]: t["status"] for t in plan["plan"]} == {"system:crm-db": "excepted", "processor:mailer-co": "excepted"}
+    assert plan["status"] == "on_hold"
+    rel = api.post(f"/v1/legal-holds/{hold['hold_id']}/release").json()
+    assert rel["resumed_cascades"] == [c["cascade_id"]]
+    after = api.get(f"/v1/erasure/cascade/{c['cascade_id']}").json()
+    assert {t["status"] for t in after["plan"]} == {"sent"}

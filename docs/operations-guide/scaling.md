@@ -14,6 +14,19 @@ The platform has no Redis or other cache to run. Everything that must be shared 
 
 These are estimates to start from, not benchmark results. Measure your own hardware with `scripts/loadtest.py` (see [Operations](../operations.md#load-test)), then watch the Platform health dashboard and adjust.
 
+**Measured once, for scale.** On one 4-vCPU machine running everything (production Compose: 2 API replicas × 2 processes, the worker, PostgreSQL 16, Prometheus and Grafana), calling the API directly on the internal network:
+
+| Call | Concurrency | Throughput | p50 | p95 | p99 | Errors |
+| --- | --- | --- | --- | --- | --- | --- |
+| `GET /v1/consent/verify` | 20 | 730 per second | 23 ms | 60 ms | 77 ms | 0 |
+| `GET /v1/consent/verify` | 50 | 674 per second | 58 ms | 169 ms | 333 ms | 0 |
+| `POST /v1/consent` (new person) | 20 | 139 per second | 105 ms | 384 ms | 611 ms | 0 |
+| `POST /v1/consent` (new person) | 50 | 139 per second | 305 ms | 819 ms | 1,170 ms | 0 |
+
+Writes level off at about 140 per second **per tenant**, because every write appends to that tenant's audit hash chain, which takes the tenant's chain lock until the transaction commits. Different tenants don't wait for each other. That is about 500,000 new consents an hour for one fiduciary.
+
+The proxy limits each client IP address to 50 requests a second (`limit_req zone=api` in `deploy/compose/nginx/dpdp.conf.template`), with bursts of 100. If your applications reach the platform from a few server IP addresses, raise that limit for them, or they will get `503` errors at peak.
+
 | Size | Data principals | Requests per second (peak) | API | Worker | PostgreSQL |
 | --- | --- | --- | --- | --- | --- |
 | Small | up to 1 million | 50 | 2 replicas × 2 processes, 1 vCPU, 768 MB each | 1 | 4 vCPU, 16 GB, SSD |
@@ -24,7 +37,7 @@ The consent `verify` call is the hot path: it reads one row by primary key. Most
 
 ## Database connections
 
-Each API process keeps a pool of up to `DPDP_DB_POOL_MAX` (default 10) connections. Count about `replicas × processes × 10`, plus 10 for each worker. When that nears PostgreSQL's `max_connections`, turn on PgBouncer:
+Each API process keeps a pool of up to `DPDP_DB_POOL_MAX` (default 10) connections, plus a separate pool of up to `DPDP_KEYS_POOL_MAX` (default 4) for encryption-key lookups. Count about `replicas × processes × 14`, plus 14 for each worker. When that nears PostgreSQL's `max_connections`, turn on PgBouncer:
 
 - Compose: `--profile pooler`, with `DPDP_DB_HOST=pgbouncer` and `DPDP_DB_PORT=6432`. Ansible: `dpdp_pooler: true`.
 - Use **transaction** pooling. The platform sets the tenant with `set_config(..., true)` inside each transaction, so nothing leaks between clients sharing a server connection.

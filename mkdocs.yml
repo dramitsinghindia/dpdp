@@ -78,6 +78,7 @@ nav:
       - Air-gapped install: operations-guide/airgap.md
       - Monitoring (Prometheus, Grafana): operations-guide/monitoring.md
       - Scaling: operations-guide/scaling.md
+      - Testing end to end: operations-guide/testing-end-to-end.md
   - Security: security.md
   - Development and testing: development.md
   - Legal note: legal.md

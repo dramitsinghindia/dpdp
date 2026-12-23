@@ -3,6 +3,10 @@
 portal user whose sign-in code lands in the file outbox (DPDP_OUTBOX_DIR).
 
     DPDP_OWNER_DSN=postgresql://postgres@localhost/dpdp python scripts/e2e_setup.py --platform http://localhost:8092 --out state.json
+
+Against a deployed server, create an empty tenant with scripts/bootstrap.py first and pass its key and slug instead:
+
+    python scripts/e2e_setup.py --platform https://privacy.example.in --api-key <admin key> --slug <slug> --out state.json
 """
 from __future__ import annotations
 
@@ -29,12 +33,22 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--platform", default="http://localhost:8092")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--api-key", default=os.environ.get("E2E_API_KEY"), help="admin key of an existing, empty tenant")
+    ap.add_argument("--slug", default=os.environ.get("E2E_SLUG"), help="that tenant's slug")
+    ap.add_argument("--cacert", default=os.environ.get("E2E_CACERT"), help="certificate to trust for https")
     a = ap.parse_args()
-    slug = f"e2e{uuid.uuid4().hex[:8]}"
-    with psycopg.connect(os.environ["DPDP_OWNER_DSN"], row_factory=dict_row) as conn, conn.cursor() as cur:
-        _, key = create_tenant(cur, slug=slug, legal_name="E2E Demo Retail Pvt Ltd",
-                               dpo_contact={"name": "DPO", "email": f"dpo@{slug}.example", "phone": "+91-80-1111-2222"})
-    api = Client(a.platform, key)
+    if a.api_key and a.slug:
+        key, slug = a.api_key, a.slug
+    else:
+        slug = f"e2e{uuid.uuid4().hex[:8]}"
+        with psycopg.connect(os.environ["DPDP_OWNER_DSN"], row_factory=dict_row) as conn, conn.cursor() as cur:
+            _, key = create_tenant(cur, slug=slug, legal_name="E2E Demo Retail Pvt Ltd",
+                                   dpo_contact={"name": "DPO", "email": f"dpo@{slug}.example", "phone": "+91-80-1111-2222"})
+    http = None
+    if a.cacert:
+        import httpx
+        http = httpx.Client(base_url=a.platform, timeout=60, verify=a.cacert)
+    api = Client(a.platform, key, http)
     out = seed_all_laws(api, seed(api, customers=36))
     api.post("/v1/consent", {"principal_ref": "e2e_portal_user", "locale": "en-IN", "occurred_at": "2026-12-01T10:00:00Z",
                              "notice": {"code": "web_signup", "version": 1, "content_hash": out["content_hash"]},

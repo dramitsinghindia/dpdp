@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
@@ -20,8 +21,16 @@ export async function expectAccessible(page: Page, label: string) {
   expect(found, `${label}: accessibility violations`).toEqual([]);
 }
 
-/** The newest sign-in code sent to `to`, read from the file outbox the server writes to in tests. */
+/** The newest sign-in code sent to `to`, read from the file outbox the server writes to in tests.
+ *  Against a deployed server set E2E_OTP_CMD to a shell command that prints the outbox files (JSON, newest last). */
 export function latestCode(to: string): string {
+  if (process.env.E2E_OTP_CMD) {
+    const out = execSync(process.env.E2E_OTP_CMD, { encoding: "utf8" });
+    const sent = Array.from(out.matchAll(/\{[^{}]*"template":\s*"otp"[^{}]*\}/g), (m) => JSON.parse(m[0]))
+      .filter((m) => m.to === to);
+    if (sent.length) return /\b(\d{6})\b/.exec(sent[sent.length - 1].body)![1];
+    throw new Error(`no code sent to ${to}`);
+  }
   const dir = process.env.DPDP_OUTBOX_DIR ?? "/tmp/dpdp-e2e-outbox";
   const files = readdirSync(dir).filter((f) => f.includes("-otp")).sort().reverse();
   for (const f of files) {

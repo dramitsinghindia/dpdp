@@ -94,3 +94,16 @@ def test_nomination_and_nominee_gate(seeded):
     r = api.post("/v1/rights/requests", json={"principal_ref": "nom_owner", "type": "access", "acting_as": "nominee",
                                               "actor_ref": "asha_ref"})
     assert r.json()["title"] == "nomination_not_invoked"
+
+
+def test_breach_reported_after_deadline_still_alerts(seeded):
+    """Found by the end-to-end journey: an incident recorded after its 72 hours had passed got no reminder at all."""
+    from dpdp import worker
+    api = seeded
+    aware = datetime.now(UTC) - timedelta(hours=73)
+    inc = api.post("/v1/breaches", json={"title": "Reported late", "detected_at": aware.isoformat(), "aware_at": aware.isoformat(),
+                                         "nature": "unauthorised_access", "data_categories": ["contact"]}).json()
+    worker.run_timers(api.tenant_id, datetime.now(UTC) + timedelta(seconds=1))
+    fired = api.get("/v1/audit/events", params={"action": "breach.reminder"}).json()
+    mine = [e for e in fired if e["resource"] == f"breach:{inc['reference_no']}"]
+    assert [e["details"]["hours_left"] for e in mine] == [0]
