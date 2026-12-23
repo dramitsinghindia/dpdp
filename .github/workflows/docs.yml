@@ -24,8 +24,27 @@ jobs:
       - run: python scripts/gen_docs.py && mkdocs build --strict
       - uses: actions/upload-pages-artifact@v3
         with: { path: site }
+      - name: Is GitHub Pages turned on?
+        # Pages needs a public repository on GitHub Free. While it is off (for example while the repository is
+        # private), the site is still built and the PDF manual below is the way to read it; nothing is deployed.
+        id: pages
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "::notice::GitHub Pages is off for this repository, so the site is not deployed. Download the PDF manual from this run's artifacts."; fi
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: PDF user manual
+        run: |
+          sudo apt-get install -y --no-install-recommends pandoc
+          (cd web && npm ci && npx playwright install --with-deps chromium)
+          python scripts/build_manual_pdf.py --out dist/dpdp-user-manual.pdf
+      - uses: actions/upload-artifact@v4
+        with: { name: dpdp-user-manual, path: dist/dpdp-user-manual.pdf, retention-days: 90 }
+    outputs:
+      pages: ${{ steps.pages.outputs.enabled }}
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.pages == 'true'
     needs: build
     runs-on: ubuntu-latest
     environment:
