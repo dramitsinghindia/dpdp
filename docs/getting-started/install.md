@@ -8,8 +8,7 @@ You need PostgreSQL 16 and either Docker, Kubernetes, or Python 3.11+ with Node 
 git clone https://github.com/dramitsinghindia/dpdp.git && cd dpdp
 cp .env.example .env            # set real passwords, DPDP_MASTER_KEY and DPDP_SIGNING_SEED
 docker compose up -d --build    # postgres, migrate, api, worker
-docker compose run --rm -e DPDP_OWNER_DSN=postgresql://postgres:$POSTGRES_PASSWORD@postgres/dpdp migrate \
-  python scripts/bootstrap.py --slug acme --name "Acme Retail Pvt Ltd" --dpo-email dpo@acme.example
+docker compose run --rm migrate python scripts/bootstrap.py --slug acme --name "Acme Retail Pvt Ltd" --dpo-email dpo@acme.example
 # prints the first admin API key: store it now, it is not shown again
 ```
 
@@ -18,6 +17,13 @@ Then open:
 - the console at `http://localhost:8000/ui/console` (sign in with the admin key, or with SSO once `DPDP_UI_OIDC_*` is set),
 - the principal portal at `http://localhost:8000/ui/portal/acme`,
 - the interactive API reference at `http://localhost:8000/docs`.
+
+![The console sign-in page. Use the admin key from bootstrap.py, or single sign-on once it is set up](../assets/screenshots/console-sign-in.png)
+*The console sign-in page. Use the admin key from bootstrap.py, or single sign-on once it is set up.*
+
+The same commands work on Windows in PowerShell with Docker Desktop. The `migrate` service already has the database owner's address with the password from `.env`, so you don't need to set any variable in your shell.
+
+To check the installation end to end, run `python scripts/e2e_docker.py`: it builds the image, starts the production Compose file with TLS on `https://localhost:8443`, runs the journey test, and removes everything afterwards. See [Testing end to end](../operations-guide/testing-end-to-end.md#one-command-in-docker).
 
 Generate the two secrets with:
 

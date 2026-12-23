@@ -47,7 +47,7 @@ def clean(md: str, page: str) -> str:
     md = re.sub(r"^(!!!|\?\?\?\+?) *(\w+)(?: \"([^\"]*)\")?\s*$", lambda m: f"**{m.group(3) or m.group(2).title()}:**", md, flags=re.M)
     md = re.sub(r"^ {4}(?=\S)", "", md, flags=re.M) if "!!!" in md or "???" in md else md
     md = re.sub(r"\]\((?!https?:|#)([^)]+)\)", lambda m: "]" + f"(#{Path(m.group(1)).stem})" if m.group(1).endswith(".md") or ".md#" in m.group(1) else m.group(0), md)
-    md = re.sub(r"!\[([^\]]*)\]\(\.\./assets/", r"![\1](" + str(DOCS / "assets") + "/", md)
+    md = re.sub(r"!\[([^\]]*)\]\((?:\.\./)?assets/", lambda m: f"![{m.group(1)}](" + str(DOCS / "assets") + "/", md)
     return md + "\n\n"
 
 

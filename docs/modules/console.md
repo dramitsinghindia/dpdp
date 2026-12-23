@@ -2,6 +2,15 @@
 
 `/ui/console`, for the DPO, privacy operations, security and auditors. Staff sign in with SSO (OIDC with MFA); an API key works for initial setup unless `DPDP_UI_ALLOW_API_KEY_LOGIN=false`.
 
+![Compliance overview](../assets/screenshots/console-compliance-overview.png)
+*Compliance overview.*
+
+![Activity dashboard](../assets/screenshots/console-activity-dashboard.png)
+*Activity dashboard.*
+
+![API keys: create, rotate and revoke keys for your applications](../assets/screenshots/console-api-keys.png)
+*API keys: create, rotate and revoke keys for your applications.*
+
 | Page | What you do there |
 | --- | --- |
 | Compliance overview | The landing page: a score for each law you have turned on, what is overdue, what falls due in the next 14 days, and rights requests month by month |

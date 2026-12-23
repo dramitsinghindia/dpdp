@@ -2,6 +2,12 @@
 
 DPDP Section 8(6) and Rule 7, plus the duties of every enabled law. Code: `dpdp/modules/breach.py`.
 
+![The breach register](../assets/screenshots/console-breaches.png)
+*The breach register.*
+
+![One incident: the clock, notification duties under each law, and drafting intimations](../assets/screenshots/console-breach-detail.png)
+*One incident: the clock, notification duties under each law, and drafting intimations.*
+
 ## The DPDP flow
 
 1. **Report** (`POST /v1/breaches`) with `detected_at` and `aware_at`. The 72-hour clock for the Board's detailed report starts at `aware_at`. Triage suggests a severity.

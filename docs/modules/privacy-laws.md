@@ -2,6 +2,9 @@
 
 Code: `dpdp/modules/privacy.py`, `dpdp/regimes/`.
 
+![The Laws page](../assets/screenshots/console-laws.png)
+*The Laws page.*
+
 Turn laws on in the console's **Laws** page or with:
 
 ```http

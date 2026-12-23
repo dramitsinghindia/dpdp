@@ -2,6 +2,9 @@
 
 DPDP Sections 5 and 6, Rules 3 and 4. Code: `dpdp/modules/consent.py`.
 
+![Consent and notices in the console](../assets/screenshots/console-consent-notices.png)
+*Consent and notices in the console.*
+
 ## Purposes
 
 A purpose is what you use data for. Each has a code, a title, data categories and a **legal basis**:

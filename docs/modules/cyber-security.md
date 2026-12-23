@@ -2,6 +2,9 @@
 
 Code: `dpdp/modules/security.py`, packs `cert_in` and `it_act_70`. Scope: `security:admin`.
 
+![Cyber security: CERT-In and protected-system controls, required roles and evidence](../assets/screenshots/console-cyber-security.png)
+*Cyber security: CERT-In and protected-system controls, required roles and evidence.*
+
 ## CERT-In Directions, 28 April 2022
 
 Applies to service providers, intermediaries, data centres, body corporates and government organisations.

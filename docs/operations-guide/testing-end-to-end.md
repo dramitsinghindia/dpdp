@@ -4,12 +4,39 @@ Run these checks on any deployment before you put real personal data in it: your
 
 | Check | What it proves | Time |
 | --- | --- | --- |
+| [One command in Docker](#one-command-in-docker) | The image and the production Compose file work on your machine, and every module works end to end | 2 to 5 minutes |
 | [Journey test](#journey-test) | Every module works together: consent, rights, erasure, legal holds, breaches, each law, cyber security, the portal, the worker and the audit trail | under a minute |
 | [Browser and accessibility tests](#browser-and-accessibility-tests) | The DPO console and the privacy portal work in a real browser and meet WCAG 2.1 AA | about 20 seconds |
 | [Monitoring](#monitoring) | Prometheus scrapes every API replica and Grafana shows the compliance scores | a minute |
 | [Load](#load) | How many requests your hardware takes | a few minutes |
 
 Each check creates fictitious data in a tenant made for testing. Use a new tenant each time: the audit log is append-only, so test data can't be deleted afterwards.
+
+## One command in Docker
+
+To test a checkout or a published image on your own computer, with nothing to set up by hand:
+
+```bash
+pip install cryptography            # once
+python scripts/e2e_docker.py        # add --browser for the browser tests, --monitoring for Prometheus and Grafana
+```
+
+It works the same on Linux, macOS and Windows (PowerShell with Docker Desktop). It builds the image from the Dockerfile, then copies `deploy/` to a temporary folder with a test `.env` (fresh random keys and passwords) and a self-signed certificate. It starts the production Compose file as the project `dpdp-e2e`: PostgreSQL, migrations, 2 API replicas, the worker and the nginx TLS 1.3 proxy on `https://localhost:8443`. Then it creates a test tenant, runs the journey test below through the proxy, and removes the containers and their volumes. Your own `.env` and certificates are not touched.
+
+```text
+12/12 steps passed in 22s, 110 API calls, slowest 96 ms (POST /v1/purposes)
+
+Docker end-to-end: image dpdp:e2e, https://localhost:8443, journey 12/12 passed, browser tests passed
+```
+
+| Option | Use |
+| --- | --- |
+| `--image ghcr.io/dramitsinghindia/dpdp:1.5` | Test a published image instead of building one |
+| `--browser` | Also run the browser and accessibility tests. Needs Node.js 20, `npm ci` and `npx playwright install chromium` in `web/`, and `pip install -e .` |
+| `--monitoring` | Also start Prometheus and Grafana |
+| `--keep` | Leave everything running afterwards, so you can look around in the console. The command to stop it is printed |
+| `--https-port 9443` | If port 8443 is taken |
+| `--ca proxy-ca.crt` | Behind a TLS-inspecting proxy, so the image build can download packages |
 
 ## Before you start
 

@@ -2,6 +2,12 @@
 
 ## 1. Create a tenant
 
+![Turning laws on and off on the Laws page](../assets/screenshots/console-laws.png)
+*Turning laws on and off on the Laws page.*
+
+![The activity dashboard after loading the demo data](../assets/screenshots/console-activity-dashboard.png)
+*The activity dashboard after loading the demo data.*
+
 Each organisation (Data Fiduciary) is a tenant. `scripts/bootstrap.py` creates one and prints its first admin API key. A SaaS operator can also create tenants through the [operator API](../modules/platform.md).
 
 ## 2. Load demo data (optional)

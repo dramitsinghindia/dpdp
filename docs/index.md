@@ -2,6 +2,9 @@
 
 A self-hosted platform that gives a Data Fiduciary the controls and the evidence that India's **Digital Personal Data Protection Act, 2023** and **DPDP Rules, 2025** require. It also covers the **EU GDPR**, **UK GDPR** and **California CCPA/CPRA**, plus India's **CERT-In Directions 2022** and **IT Act section 70** protected-system rules.
 
+![The compliance overview in the DPO console: a score for each law, every failing check with a link to fix it, and what is due next](assets/screenshots/console-compliance-overview.png)
+*The compliance overview in the DPO console: a score for each law, every failing check with a link to fix it, and what is due next.*
+
 It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry and works air-gapped. One API serves three web front ends:
 
 - a **console** for the DPO and privacy team,

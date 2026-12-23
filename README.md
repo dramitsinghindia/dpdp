@@ -2,6 +2,10 @@
 
 A self-hosted platform that gives a Data Fiduciary the controls and evidence the **Digital Personal Data Protection Act, 2023** and **DPDP Rules, 2025** require: consent and notices, rights and grievances, retention and erasure, breach intimation, processor governance, and audit readiness.
 
+| DPO console | Privacy portal for Data Principals |
+| --- | --- |
+| ![Compliance overview](docs/assets/screenshots/console-compliance-overview.png) | ![Privacy portal](docs/assets/screenshots/portal-choices.png) |
+
 **Documentation: https://dramitsinghindia.github.io/dpdp/** (source in `docs/`).
 
 It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gapped. It ships a web console for the DPO team, a self-service portal for Data Principals, and a vendor attestation portal, all served by the API at `/ui/`.
@@ -40,9 +44,9 @@ It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gap
 ```bash
 cp .env.example .env            # set real passwords, DPDP_MASTER_KEY and DPDP_SIGNING_SEED
 docker compose up -d --build    # postgres, migrate, api, worker
-docker compose run --rm -e DPDP_OWNER_DSN=postgresql://postgres:$POSTGRES_PASSWORD@postgres/dpdp migrate \
-  python scripts/bootstrap.py --slug acme --name "Acme Retail Pvt Ltd" --dpo-email dpo@acme.example
+docker compose run --rm migrate python scripts/bootstrap.py --slug acme --name "Acme Retail Pvt Ltd" --dpo-email dpo@acme.example
 # -> prints the first admin API key
+python scripts/e2e_docker.py    # optional: test it end to end in Docker (works on Windows too)
 ```
 
 Open http://localhost:8000/ui/console and sign in with that key, or with SSO once `DPDP_UI_OIDC_*` is set. The principal portal for the tenant is at http://localhost:8000/ui/portal/acme, and the API reference is at http://localhost:8000/docs.

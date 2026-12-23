@@ -2,6 +2,12 @@
 
 DPDP Sections 11 to 14 and Rule 14, plus the GDPR and CCPA rights when those packs are on. Code: `dpdp/modules/rights.py`.
 
+![Rights requests and grievances, with their deadlines](../assets/screenshots/console-rights-requests.png)
+*Rights requests and grievances, with their deadlines.*
+
+![One request: fulfilment tasks for each system, the SLA history and closing it](../assets/screenshots/console-rights-request-detail.png)
+*One request: fulfilment tasks for each system, the SLA history and closing it.*
+
 ## Request types
 
 | Type | DPDP | GDPR / UK GDPR | CCPA |
