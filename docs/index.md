@@ -16,6 +16,8 @@ It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry and works air-gapp
 - **[Law packs](laws/index.md)**: deadlines, legal bases and breach duties for each law, generated from the rule packs.
 - **[API](api/index.md)**: authentication, scopes, errors, webhooks, and every endpoint.
 - **[Operations](operations.md)**: backups, monitoring, key rotation, upgrades and drills.
+- **[Testing end to end](operations-guide/testing-end-to-end.md)**: check a deployment before real data goes in.
+- **[Release notes](release-notes.md)**: what changed in each version.
 
 </div>
 

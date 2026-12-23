@@ -39,7 +39,7 @@ Use the Ansible playbooks: they harden the servers, install Docker and PostgreSQ
 
 ```bash
 helm install dpdp deploy/helm/dpdp-platform -n dpdp --create-namespace \
-  --set image.repository=<your-registry>/dpdp-platform --set image.tag=1.5.0 \
+  --set image.repository=<your-registry>/dpdp-platform --set image.tag=1.5 \
   --set existingSecret=dpdp-secrets --set ingress.host=privacy.example.in
 ```
 

@@ -21,6 +21,8 @@ DPDP_OWNER_DSN=postgresql://postgres@localhost/dpdp DPDP_DATABASE_URL=postgresql
 
 The test run starts the API on port 8092 (set `E2E_BASE_URL` to use one that is already running), and `scripts/e2e_setup.py` creates a fresh tenant with demo data for every law. Sign-in codes are written to `DPDP_OUTBOX_DIR`, where the tests read them. CI runs these tests in the `e2e` job on every push and pull request, and uploads the Playwright report when a test fails.
 
+The same job first runs `scripts/e2e_journey.py`, which drives a running API and worker through every module. To run the journey or the browser tests against a deployed server instead, see [Testing end to end](operations-guide/testing-end-to-end.md).
+
 ## Sample data for every law
 
 ```bash

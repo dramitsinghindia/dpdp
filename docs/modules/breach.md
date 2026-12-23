@@ -11,7 +11,7 @@ DPDP Section 8(6) and Rule 7, plus the duties of every enabled law. Code: `dpdp/
 5. **Extensions** move the deadline only when a grant is recorded.
 6. **Close** only after the detailed report is filed, or with a written reason (at least 20 characters) why none was needed.
 
-Reminders fire 48, 24 and 6 hours before the deadline and at it. `GET .../evidence-pack` gives a signed record of the whole incident.
+Reminders fire 48, 24 and 6 hours before the deadline and at it. An incident recorded after its deadline has already passed gets the "deadline reached" alert on the worker's next pass (within a minute), so it shows as overdue at once. Duties under other laws, such as CERT-In's 6 hours, work the same way. `GET .../evidence-pack` gives a signed record of the whole incident.
 
 ## Duties under other laws
 
