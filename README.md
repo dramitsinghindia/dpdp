@@ -6,7 +6,7 @@ A self-hosted platform that gives a Data Fiduciary the controls and evidence the
 | --- | --- |
 | ![Compliance overview](docs/assets/screenshots/console-compliance-overview.png) | ![Privacy portal](docs/assets/screenshots/portal-choices.png) |
 
-**Documentation: https://dramitsinghindia.github.io/dpdp/** (source in `docs/`).
+**Documentation: https://dramitsinghindia.github.io/dpdp/** (also readable right here on GitHub in [`docs/`](docs/index.md), and as a PDF from the latest [docs workflow run](https://github.com/dramitsinghindia/dpdp/actions/workflows/docs.yml) under Artifacts).
 
 It runs on PostgreSQL 16 and Python 3.11+, sends no telemetry, and works air-gapped. It ships a web console for the DPO team, a self-service portal for Data Principals, and a vendor attestation portal, all served by the API at `/ui/`.
 
