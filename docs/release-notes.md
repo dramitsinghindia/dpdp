@@ -1,10 +1,28 @@
 # Release notes
 
-Container images are published to `ghcr.io/dramitsinghindia/dpdp` when a `v*` tag is pushed, signed with cosign and shipped with an SBOM and air-gapped bundles. See [Upgrades](operations.md) for how to move between versions: run the migrations, then replace the API and worker containers.
+Each version is a [GitHub release](https://github.com/dramitsinghindia/dpdp/releases). See [Upgrades](operations.md) for how to move between versions: run the migrations, then replace the API and worker containers.
+
+## What each release contains
+
+Publishing a release on GitHub runs the `release` workflow, which builds these and attaches them to the release (from 1.5.1 on):
+
+| Package | File or location | Use it for |
+| --- | --- | --- |
+| Container image | `ghcr.io/dramitsinghindia/dpdp:<version>` (amd64 and arm64) | Docker Compose, Kubernetes, Ansible. Signed with cosign, with an SBOM and build provenance |
+| Helm chart | `dpdp-platform-<version>.tgz`, and `oci://ghcr.io/dramitsinghindia/charts/dpdp-platform` | `helm install dpdp oci://ghcr.io/dramitsinghindia/charts/dpdp-platform --version <version>` |
+| Deploy kit | `dpdp-deploy-kit-<version>.tar.gz` or `.zip` | Production Compose files, nginx, Ansible playbooks, monitoring, migrations, scripts and docs, with the image already set in `.env.example`. Everything you need on a server except the image |
+| Air-gapped bundles | `dpdp-airgap-<version>-linux-amd64.tar.gz`, `...-arm64.tar.gz` | Sites with no internet: every container image plus the deploy files in one download. See [Air-gapped install](operations-guide/airgap.md) |
+| Python package | `dpdp_platform-<version>-py3-none-any.whl` and `.tar.gz` | Running the API and worker without containers (the UI is included; take the migrations from the deploy kit) |
+| User manual | `dpdp-user-manual-<version>.pdf` | Reading the documentation offline |
+| Consent SDK | `dpdp-consent-<version>.js` | The browser consent banner for your websites |
+| SBOM | `dpdp-<version>.spdx.json` | Your software inventory and vulnerability scanning |
+| Checksums | `SHA256SUMS` | `sha256sum -c SHA256SUMS --ignore-missing` after downloading |
+
+To publish a new version: update `version` in `pyproject.toml` and `deploy/helm/dpdp-platform/Chart.yaml`, add a section here, merge to `main`, then on GitHub go to *Releases → Draft a new release*, create the tag (for example `v1.6.0`) on `main`, and click *Publish release*. The packages appear on the release within about 20 minutes. To rebuild the packages of an existing release, run *Actions → release → Run workflow* with its tag.
 
 ## 1.5.1 (23 December 2026)
 
-Fixes found by testing a production-style installation end to end. Upgrade from 1.5 needs no migration.
+Fixes found by testing a production-style installation end to end. Upgrade from 1.5 needs no migration. The first release built by the new release workflow, with every package in the table above.
 
 - **Legal holds now reach processors.** A hold on a person used to stop erasure in your own systems only; the erasure request still went to processors holding a copy. Now every task is held, and released together.
 - **Late breach reports raise an alert.** An incident recorded after its deadline had passed got no reminder at all. It now gets "deadline reached" on the worker's next pass and shows as overdue. The same applies to duties under other laws, such as CERT-In's 6 hours.

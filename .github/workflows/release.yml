@@ -1,16 +1,26 @@
 name: release
-# Push a tag like v1.5.0 to publish:
-#   - a multi-architecture image (linux/amd64, linux/arm64) to ghcr.io, with an SBOM and build provenance attached
-#   - a keyless cosign signature on the image (verify with the command in docs/operations/images.md)
-#   - an SPDX SBOM and the air-gapped bundles for both architectures on the GitHub release
+# Runs when a GitHub release is published (Releases > Draft a new release > choose or create a tag like v1.6.0 >
+# Publish), or by hand for an existing release (Actions > release > Run workflow). It builds and attaches:
+#   - the container image for linux/amd64 and linux/arm64 on ghcr.io, with an SBOM and build provenance, signed with
+#     keyless cosign (verify with the command in docs/operations-guide/scaling.md)
+#   - the Python package (wheel and source), the Helm chart (also pushed to ghcr.io as an OCI chart), a deploy kit
+#     (Compose files, nginx, Ansible, monitoring), the PDF user manual, the browser consent SDK, an SPDX SBOM
+#   - the air-gapped bundles for both architectures
+#   - SHA256SUMS for every file on the release
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Existing release tag, e.g. v1.5.1", type: string, required: true }
 permissions:
   contents: write
   packages: write
   id-token: write        # keyless signing
   attestations: write
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -18,12 +28,18 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
       image: ${{ steps.vars.outputs.image }}
       version: ${{ steps.vars.outputs.version }}
+      tag: ${{ steps.vars.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
       - id: vars
         run: |
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dpdp" >> "$GITHUB_OUTPUT"
+          # "latest" only for a normal release, not a pre-release
+          if [ "${{ github.event.release.prerelease }}" = "true" ]; then echo "latest=false" >> "$GITHUB_OUTPUT"; else echo "latest=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        with: { ref: "${{ steps.vars.outputs.tag }}" }
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -38,7 +54,7 @@ jobs:
           provenance: mode=max
           tags: |
             ${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.version }}
-            ${{ steps.vars.outputs.image }}:latest
+            ${{ steps.vars.outputs.latest == 'true' && format('{0}:latest', steps.vars.outputs.image) || '' }}
           labels: |
             org.opencontainers.image.title=DPDP Compliance Platform
             org.opencontainers.image.version=${{ steps.vars.outputs.version }}
@@ -63,10 +79,76 @@ jobs:
           upload-release-assets: false
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.vars.outputs.tag }}
           files: dpdp-${{ steps.vars.outputs.version }}.spdx.json
-          generate_release_notes: true
+
+  packages:
+    # Everything that is not the image: built from the tagged source, so it does not wait for the image.
+    runs-on: ubuntu-latest
+    steps:
+      - id: vars
+        run: |
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with: { ref: "${{ steps.vars.outputs.tag }}" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - uses: azure/setup-helm@v4
+      - name: Versions in the source match the release tag
+        run: |
+          v="${{ steps.vars.outputs.version }}"
+          grep -q "^version = \"$v\"" pyproject.toml || echo "::warning::pyproject.toml version is not $v"
+          grep -q "^version: $v$" deploy/helm/dpdp-platform/Chart.yaml || echo "::warning::Chart.yaml version is not $v"
+      - name: Python package (wheel and source)
+        run: |
+          pip install build
+          (cd web && npm ci && npm run build)      # the console and portal are served from the package
+          python -m build --outdir dist
+      - name: Helm chart (file, and OCI chart on ghcr.io)
+        run: |
+          helm package deploy/helm/dpdp-platform --version "${{ steps.vars.outputs.version }}" \
+            --app-version "${{ steps.vars.outputs.version }}" --destination dist
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "dist/dpdp-platform-${{ steps.vars.outputs.version }}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+      - name: Deploy kit (Compose, nginx, Ansible, monitoring, scripts and docs)
+        run: |
+          v="${{ steps.vars.outputs.version }}"
+          kit="dpdp-deploy-kit-$v"
+          mkdir -p "build/$kit"
+          git archive HEAD deploy scripts/bootstrap.py scripts/migrate.py scripts/verify_audit_export.py \
+            scripts/e2e_journey.py scripts/e2e_docker.py migrations docs README.md .env.example | tar -x -C "build/$kit"
+          sed -i "s|^DPDP_IMAGE=.*|DPDP_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dpdp:$v|" "build/$kit/deploy/compose/.env.example"
+          tar -C build -czf "dist/$kit.tar.gz" "$kit"
+          (cd build && zip -qr "../dist/$kit.zip" "$kit")
+      - name: PDF user manual
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends pandoc
+          (cd web && npx playwright install --with-deps chromium)
+          python scripts/build_manual_pdf.py --out "dist/dpdp-user-manual-${{ steps.vars.outputs.version }}.pdf"
+      - name: Browser consent SDK
+        run: cp sdk/web/dpdp-consent.js "dist/dpdp-consent-${{ steps.vars.outputs.version }}.js"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.vars.outputs.tag }}
+          files: dist/*
 
   airgap-bundle:
     needs: image
     uses: ./.github/workflows/bundles.yml
-    with: { tag: "${{ github.ref_name }}" }
+    with: { tag: "${{ needs.image.outputs.tag }}" }
+
+  checksums:
+    needs: [image, packages, airgap-bundle]
+    runs-on: ubuntu-latest
+    steps:
+      - name: SHA256SUMS for every file on the release
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.image.outputs.tag }}" }
+        run: |
+          mkdir assets && cd assets
+          gh release download "$TAG" -R "${{ github.repository }}" --pattern '*' --skip-existing
+          rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS -R "${{ github.repository }}" --clobber
